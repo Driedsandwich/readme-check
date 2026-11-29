@@ -11,7 +11,7 @@ README Check tells you, before you install anything on a real machine, whether a
 
 | field | meaning |
 |---|---|
-| `status` | `passed` / `failed` / `clone_failed` / `invalid_url` / `no_steps` (no install step was found, or the README could not be read) / `incomplete` (the overall time limit was reached; a step was cut off or not run) / `error` (MCP only: no result) |
+| `status` | `passed` (no step failed — read `steps`: `timeout` and `box_limit` steps were not verified) / `failed` / `clone_failed` / `invalid_url` / `no_steps` (no install step was found, or the README could not be read) / `incomplete` (the overall time limit was reached; a step was cut off or not run) / `error` (MCP only: no result) |
 | `error` | with `invalid_url`: why the URL was refused (only `https://github.com/<owner>/<repo>` is accepted); with `error` (MCP only): why there is no result |
 | `extracted` | number of install/setup steps found in the README |
 | `steps[]` | `{line, cmd, status: pass/fail/skip/timeout/box_limit, exit_code}` in README order |

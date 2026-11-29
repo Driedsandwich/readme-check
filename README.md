@@ -62,7 +62,7 @@ python render_report.py out/baselines/result.json
 - Only fenced shell blocks are read; interactive prompts, GUI steps and steps that need API keys are not handled.
 - The first failing step is reported; we do not yet try to auto-repair the README.
 - The extraction is rule-based (no LLM), which keeps runs repeatable.
-- A whole check stops after 25 minutes by default (`--deadline`, in seconds; cleanup can add a few minutes), and at most 1 MB of output per stream is kept on the host (`README_CHECK_MAX_OUTPUT`); the run still ends by deleting its sandbox. Only if the MCP server has to stop a stuck check from outside is the sandbox left to stop by itself.
+- A whole check stops after 25 minutes by default (`--deadline` or `README_CHECK_DEADLINE`, in seconds; cleanup can add a few minutes), and at most 1 MB of output per stream is kept on the host (`README_CHECK_MAX_OUTPUT`); the run still ends by deleting its sandbox. Only if the MCP server has to stop a stuck check from outside is the sandbox left to stop by itself.
 - Written and tested against the Daytona CLI 0.231 (`daytona create` / `exec` / `delete`). Newer CLIs that moved these commands under `daytona sandbox …` are not supported yet.
 
 ## License

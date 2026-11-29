@@ -12,6 +12,7 @@ DAYTONA = os.environ.get("DAYTONA_BIN", "daytona")
 REPO_DIR = "/home/daytona/repo"
 STEP_TIMEOUT = int(os.environ.get("README_CHECK_STEP_TIMEOUT", "240"))
 MAX_OUTPUT = int(os.environ.get("README_CHECK_MAX_OUTPUT", "1000000"))  # bytes kept per stream
+DELETE_TIMEOUT = int(os.environ.get("README_CHECK_DELETE_TIMEOUT", "120"))  # seconds allowed for the sandbox delete
 MIN_STEP_SECONDS = 5  # below this much time left, no further README step is started
 MAX_ERROR_LINE = 1000  # characters kept in any error_line written to the result
 MAX_CMD = 1000  # characters of a README command kept in the result (the sandbox still runs the full line)
@@ -216,7 +217,15 @@ def main():
     res = {"url": a.url, "sandbox": name, "started": datetime.datetime.now().isoformat(timespec="seconds"), "steps": [],
            "deadline_seconds": a.deadline}
     t0 = time.time()
-    rc, out, err = sh([DAYTONA, "create", "--name", name, "--auto-delete", "0", "--ttl", "30"], timeout=cap(180))
+    try:
+        rc, out, err = sh([DAYTONA, "create", "--name", name, "--auto-delete", "0", "--ttl", "30"], timeout=cap(180))
+    except subprocess.TimeoutExpired:
+        try:
+            sh([DAYTONA, "delete", name], timeout=DELETE_TIMEOUT)  # the sandbox may exist even though create timed out
+        except Exception:
+            pass
+        print("create timed out", file=sys.stderr)
+        sys.exit(2)
     if rc != 0:
         print("create failed:", err[-500:], file=sys.stderr)
         sys.exit(2)
@@ -319,8 +328,11 @@ def main():
 
 def finish(res, a, name):
     if not a.keep:
-        rc, _, _ = sh([DAYTONA, "delete", name], timeout=120)
-        res["sandbox_deleted"] = rc == 0
+        try:
+            rc, _, _ = sh([DAYTONA, "delete", name], timeout=DELETE_TIMEOUT)
+            res["sandbox_deleted"] = rc == 0
+        except subprocess.TimeoutExpired:
+            res["sandbox_deleted"] = False
     res["finished"] = datetime.datetime.now().isoformat(timespec="seconds")
     path = os.path.join(a.out, "result.json")
     with open(path, "w") as f:
