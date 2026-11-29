@@ -152,7 +152,7 @@ REJECTED = [
     ("space_after_dot_git", "https://github.com/example/repo.git extra"),
     ("non_breaking_space_at_end", "https://github.com/example/repo "),
     ("unicode_space_at_start", " https://github.com/example/repo"),
-    ("newline_after_valid_url_with_trailing_text", "https://github.com/example/repo\nrm -rf /"),
+    ("newline_after_valid_url_with_trailing_text", "https://github.com/example/repo\necho x"),
     # not a URL at all, or empty after strip
     ("only_spaces", "   "),
     ("only_tab", "\t"),
