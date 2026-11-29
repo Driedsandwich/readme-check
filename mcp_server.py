@@ -5,11 +5,15 @@ in a fresh Daytona sandbox before it starts installing anything itself.
 Run (stdio):  python mcp_server.py
 Claude Code (one-off, no settings change):  claude -p --mcp-config mcp.json "..."
 """
-import json, os, subprocess, sys, tempfile
+import json, os, signal, subprocess, sys, tempfile
 
 from mcp.server.fastmcp import FastMCP
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import readme_check
+
 mcp = FastMCP("readme-check")
 
 
@@ -18,15 +22,46 @@ def check_readme(url: str) -> str:
     """Run the README install steps of a public GitHub repo in a fresh Daytona sandbox.
     Returns JSON: status (passed/failed), steps extracted, the first failing step (README line,
     command, exit code, real error line), sandbox Python version, repo last commit date."""
+    try:
+        url = readme_check.normalize_github_url(url)
+    except ValueError as e:
+        return json.dumps({"url": url, "status": "invalid_url", "error": str(e)})
     out = tempfile.mkdtemp(prefix="readme-check-")
-    subprocess.run([sys.executable, os.path.join(HERE, "readme_check.py"), url, "--out", out],
-                   capture_output=True, text=True, timeout=1800)
+    deadline = int(os.environ.get("README_CHECK_DEADLINE", "1500"))
+    mcp_timeout = deadline + 300  # readme_check.py stops itself at `deadline`; this is only the backstop
+    proc = subprocess.Popen([sys.executable, os.path.join(HERE, "readme_check.py"), url, "--out", out,
+                             "--deadline", str(deadline)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        proc.wait(timeout=mcp_timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # the child is its own group leader (start_new_session)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        return json.dumps({"url": url, "status": "error", "error": "check did not finish in time"})
     path = os.path.join(out, "result.json")
     if os.environ.get("NOSANA_URL"):
-        subprocess.run([sys.executable, os.path.join(HERE, "explain.py"), path], capture_output=True, text=True, timeout=120)
-    r = json.load(open(path))
+        try:
+            subprocess.run([sys.executable, os.path.join(HERE, "explain.py"), path], capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            pass  # the explanation is optional; the result below still has the raw error line
+    try:
+        with open(path, encoding="utf-8") as f:
+            r = json.load(f)
+        if not isinstance(r, dict):
+            raise ValueError("result.json is not an object")
+    except (OSError, ValueError):
+        return json.dumps({"url": url, "status": "error", "error": "no result from readme_check"})
     keep = {k: r.get(k) for k in ("url", "status", "extracted", "box_python", "last_commit", "first_failure",
                                    "reason", "reason_by", "sandbox_deleted")}
+    for k in ("deadline_hit", "readme_truncated"):
+        if k in r:
+            keep[k] = r[k]
     keep["steps"] = [{"line": s.get("line"), "cmd": s.get("cmd"), "status": s.get("status"),
                       "exit_code": s.get("exit_code")} for s in r.get("steps", [])]
     return json.dumps(keep, ensure_ascii=False)

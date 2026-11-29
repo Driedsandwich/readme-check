@@ -14,6 +14,7 @@ You follow a repository's install instructions and something breaks. Is it your 
 
 `readme_check.py <github-url>`:
 
+0. Accepts only `https://github.com/<owner>/<repo>` (an optional `.git` or trailing `/` is fine). Anything else — another host, another scheme, extra path parts, query strings — is refused before a sandbox is created, and the clone itself is limited to HTTPS. Whether the repo is public is decided by GitHub at clone time: a private repo simply fails to clone.
 1. Creates a **fresh Daytona sandbox** (`daytona create --auto-delete 0 --ttl 30` — it is destroyed when it stops, and after 30 minutes at most).
 2. Clones the repo and reads its README.
 3. Extracts the **install/setup steps** from the README's code blocks (including indented fences inside lists; Mac-only `brew` lines and GPU-only variants are skipped; demos and servers are not run).
@@ -61,6 +62,8 @@ python render_report.py out/baselines/result.json
 - Only fenced shell blocks are read; interactive prompts, GUI steps and steps that need API keys are not handled.
 - The first failing step is reported; we do not yet try to auto-repair the README.
 - The extraction is rule-based (no LLM), which keeps runs repeatable.
+- A whole check stops after 25 minutes by default (`--deadline`, in seconds), and at most 1 MB of output per stream is kept on the host (`README_CHECK_MAX_OUTPUT`); the sandbox is still deleted at the end.
+- Written and tested against the Daytona CLI 0.231 (`daytona create` / `exec` / `delete`). Newer CLIs that moved these commands under `daytona sandbox …` are not supported yet.
 
 ## License
 

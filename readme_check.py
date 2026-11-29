@@ -6,11 +6,16 @@ Usage:
 
 Uses the Daytona CLI (`daytona login` once). No API key is handled by this tool.
 """
-import argparse, datetime, json, os, re, shlex, subprocess, sys, time
+import argparse, datetime, json, os, re, shlex, subprocess, sys, threading, time
 
 DAYTONA = os.environ.get("DAYTONA_BIN", "daytona")
 REPO_DIR = "/home/daytona/repo"
 STEP_TIMEOUT = int(os.environ.get("README_CHECK_STEP_TIMEOUT", "240"))
+MAX_OUTPUT = int(os.environ.get("README_CHECK_MAX_OUTPUT", "1000000"))  # bytes kept per stream
+MIN_STEP_SECONDS = 5  # below this much time left, no further README step is started
+FORM = "https://github.com/<owner>/<repo>"
+_OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
+_REPO = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9._-]{0,99}")
 INSTALL = re.compile(r"(\binstall\b|^git\s+clone|^(sudo\s+)?(uv|conda|poetry|pipenv)\s+(sync|create|env|venv|install)|^python3?\s+-m\s+venv|^cd\s|^make(\s|$)|^python3?\s+setup\.py)")
 TIMEOUT_MARK = re.compile(r"(PROCESS_EXECUTION_TIMEOUT|command execution timeout|timed out after)")
 
@@ -24,20 +29,97 @@ SKIP_LINE = re.compile(r"^(brew\s|open\s|code\s|start\s|choco\s|winget\s|xcode-s
 GPU_HINT = re.compile(r"(cuda|gpu|nvidia|cudnn)", re.I)
 
 
+def normalize_github_url(url):
+    """Return exactly https://github.com/<owner>/<repo> for an accepted input, else raise ValueError.
+
+    The whole string is checked (no prefix or substring match) and the result is rebuilt from the parsed parts.
+    """
+    msg = f"not an accepted GitHub repo URL; expected the form {FORM}"
+    if not isinstance(url, str):
+        raise ValueError(msg)
+    s = url.strip(" \t")
+    if any(ord(c) < 0x20 or ord(c) == 0x7F or c.isspace() for c in s):
+        raise ValueError(msg)
+    if not s.startswith("https://"):
+        raise ValueError(msg)
+    parts = s[len("https://"):].split("/")
+    if len(parts) == 4 and parts[3] == "":
+        parts = parts[:3]  # one optional trailing slash
+    if len(parts) != 3:
+        raise ValueError(msg)
+    host, owner, repo = parts
+    if not host.isascii() or host.lower() != "github.com":
+        raise ValueError(msg)
+    if repo.endswith(".git"):
+        repo = repo[: -len(".git")]
+    if not _OWNER.fullmatch(owner) or not _REPO.fullmatch(repo) or repo in (".", ".."):
+        raise ValueError(msg)
+    return f"https://github.com/{owner}/{repo}"
+
+
+def run_bounded(args, timeout=None, head=False):
+    """Run a process, read stdout and stderr in chunks and keep at most MAX_OUTPUT bytes of each.
+
+    head=False keeps the LAST bytes (what a step report uses), head=True keeps the FIRST bytes.
+    The streams are always drained to the end, so the exit code is the real one.
+    Returns (exit_code, stdout, stderr, truncated). On timeout the process is killed and
+    subprocess.TimeoutExpired is raised.
+    """
+    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    bufs = [bytearray(), bytearray()]
+    dropped = [False, False]
+
+    def drain(stream, buf, i):
+        while True:
+            chunk = stream.read1(65536)
+            if not chunk:
+                return
+            if head:
+                room = MAX_OUTPUT - len(buf)
+                if room > 0:
+                    buf += chunk[:room]
+                if len(chunk) > max(room, 0):
+                    dropped[i] = True
+            else:
+                buf += chunk
+                if len(buf) > MAX_OUTPUT:
+                    del buf[: len(buf) - MAX_OUTPUT]
+                    dropped[i] = True
+
+    threads = [threading.Thread(target=drain, args=(p.stdout, bufs[0], 0), daemon=True),
+               threading.Thread(target=drain, args=(p.stderr, bufs[1], 1), daemon=True)]
+    for t in threads:
+        t.start()
+    try:
+        rc = p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+        for t in threads:
+            t.join(5)
+        raise
+    for t in threads:
+        t.join(5)  # a leftover grandchild may hold the pipe open; do not wait on it past the time limit
+    return (rc, bytes(bufs[0]).decode("utf-8", errors="replace"),
+            bytes(bufs[1]).decode("utf-8", errors="replace"), any(dropped))
+
+
 def sh(args, timeout=None):
-    p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
-    return p.returncode, p.stdout, p.stderr
+    rc, out, err, _ = run_bounded(args, timeout=timeout)
+    return rc, out, err
 
 
-def box_exec(name, cmd, timeout=STEP_TIMEOUT, cwd=None):
+def box_exec(name, cmd, timeout=STEP_TIMEOUT, cwd=None, head=False, info=None):
     pre = "export DEBIAN_FRONTEND=noninteractive PIP_NO_INPUT=1 PIP_DISABLE_PIP_VERSION_CHECK=1; "
     inner = pre + (f"cd {shlex.quote(cwd)} 2>/dev/null; {cmd}" if cwd else cmd)
     t0 = time.time()
     try:
-        rc, out, err = sh([DAYTONA, "exec", name, "--timeout", str(timeout), "--",
-                           "bash", "-lc", inner], timeout=timeout + 30)
+        rc, out, err, truncated = run_bounded([DAYTONA, "exec", name, "--timeout", str(timeout), "--",
+                                               "bash", "-lc", inner], timeout=timeout + 30, head=head)
     except subprocess.TimeoutExpired:
         return 124, "", f"timed out after {timeout}s", round(time.time() - t0, 1)
+    if info is not None:
+        info["truncated"] = truncated
     return rc, out, err, round(time.time() - t0, 1)
 
 
@@ -77,37 +159,64 @@ def extract_steps(readme):
 
 
 def main():
+    start = time.time()
     ap = argparse.ArgumentParser()
     ap.add_argument("url")
     ap.add_argument("--out", default="out")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--max-steps", type=int, default=12)
+    ap.add_argument("--deadline", type=int, default=int(os.environ.get("README_CHECK_DEADLINE", "1500")),
+                    help="overall time limit in seconds, counted from the start of main()")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
+    try:
+        a.url_in = a.url
+        a.url = normalize_github_url(a.url)
+    except ValueError as e:
+        res = {"url": a.url_in, "status": "invalid_url", "error": str(e), "steps": []}
+        path = os.path.join(a.out, "result.json")
+        with open(path, "w") as f:
+            json.dump(res, f, ensure_ascii=False, indent=2)
+        print(json.dumps({"url": res["url"], "status": res["status"], "error": res["error"], "result": path},
+                         ensure_ascii=False))
+        sys.exit(2)
+
+    def left():
+        return a.deadline - (time.time() - start)
+
+    def cap(seconds):
+        return max(1, min(seconds, int(left())))
+
     slug = re.sub(r"[^a-z0-9]+", "-", a.url.rstrip("/").split("/")[-1].lower())[:20]
     name = f"rc-{slug}-" + datetime.datetime.now().strftime("%H%M%S") + f"-{os.getpid() % 1000}"
-    res = {"url": a.url, "sandbox": name, "started": datetime.datetime.now().isoformat(timespec="seconds"), "steps": []}
+    res = {"url": a.url, "sandbox": name, "started": datetime.datetime.now().isoformat(timespec="seconds"), "steps": [],
+           "deadline_seconds": a.deadline}
     t0 = time.time()
-    rc, out, err = sh([DAYTONA, "create", "--name", name, "--auto-delete", "0", "--ttl", "30"], timeout=180)
+    rc, out, err = sh([DAYTONA, "create", "--name", name, "--auto-delete", "0", "--ttl", "30"], timeout=cap(180))
     if rc != 0:
         print("create failed:", err[-500:], file=sys.stderr)
         sys.exit(2)
     res["create_seconds"] = round(time.time() - t0, 1)
     try:
-        rc, out, err, secs = box_exec(name, f"git clone --depth 1 {shlex.quote(a.url)} {REPO_DIR}", timeout=180)
+        rc, out, err, secs = box_exec(name, f"git -c protocol.allow=never -c protocol.https.allow=always clone --depth 1 -- {shlex.quote(a.url)} {REPO_DIR}",
+                                 timeout=cap(180))
         res["clone"] = {"exit_code": rc, "seconds": secs}
         if rc != 0:
             res["status"] = "clone_failed"
             res["error_line"] = ((err or out).strip().splitlines() or [""])[-1]
             return
-        box_exec(name, "echo 'APT::Get::Assume-Yes \"true\";' | sudo tee /etc/apt/apt.conf.d/90assumeyes >/dev/null 2>&1; true", timeout=30)
-        _, env_out, _, _ = box_exec(name, "python3 --version; uname -s -m; git -C %s log -1 --format=%%cs" % REPO_DIR, timeout=60)
+        box_exec(name, "echo 'APT::Get::Assume-Yes \"true\";' | sudo tee /etc/apt/apt.conf.d/90assumeyes >/dev/null 2>&1; true", timeout=cap(30))
+        _, env_out, _, _ = box_exec(name, "python3 --version; uname -s -m; git -C %s log -1 --format=%%cs" % REPO_DIR, timeout=cap(60))
         env = env_out.strip().splitlines()
         res["box_python"] = env[0] if env else ""
         res["box_os"] = env[1] if len(env) > 1 else ""
         res["last_commit"] = env[2] if len(env) > 2 else ""
-        _, readme, _, _ = box_exec(name, f"cd {REPO_DIR} && cat $(ls README.md readme.md Readme.md README.rst README.txt README 2>/dev/null | head -1)", timeout=60)
+        info = {}
+        _, readme, _, _ = box_exec(name, f"cd {REPO_DIR} && cat $(ls README.md readme.md Readme.md README.rst README.txt README 2>/dev/null | head -1)",
+                                   timeout=cap(60), head=True, info=info)
         res["readme"] = readme
+        if info.get("truncated"):
+            res["readme_truncated"] = True
         steps = extract_steps(readme)[: a.max_steps]
         res["extracted"] = len(steps)
         def _norm(u):
@@ -117,20 +226,28 @@ def main():
         self_clone = any(s["cmd"].startswith("git clone") and _norm(a.url) in _norm(s["cmd"].split()[2] if len(s["cmd"].split()) > 2 else "") for s in steps)
         cwd = "/home/daytona/work" if self_clone else REPO_DIR
         if self_clone:
-            box_exec(name, "mkdir -p /home/daytona/work", timeout=30)
+            box_exec(name, "mkdir -p /home/daytona/work", timeout=cap(30))
         res["start_dir"] = cwd
         failed = False
+        hit = False
         for s in steps:
             if failed:
                 res["steps"].append({**s, "status": "skip", "note": "not run (stopped at first failure)"})
                 continue
+            remaining = left()
+            if hit or remaining < MIN_STEP_SECONDS:
+                hit = True
+                res["deadline_hit"] = True
+                res["steps"].append({**s, "status": "skip", "note": "not run (overall time limit)"})
+                continue
+            step_timeout = min(STEP_TIMEOUT, int(remaining))
             cmd = s["cmd"]
             if cmd.startswith("cd "):
                 target = cmd[3:].strip()
                 cwd = target if target.startswith("/") else os.path.normpath(os.path.join(cwd, target))
                 res["steps"].append({**s, "status": "pass", "exit_code": 0, "seconds": 0, "note": "cd"})
                 continue
-            rc, out, err, secs = box_exec(name, cmd, cwd=cwd)
+            rc, out, err, secs = box_exec(name, cmd, timeout=step_timeout, cwd=cwd)
             tail = (out + "\n" + err).strip().splitlines()[-15:]
             err_line = next((l for l in reversed(tail) if re.search(r"(error|Error|ERROR|not found|No matching)", l)), tail[-1] if tail else "")
             st = {**s, "exit_code": rc, "seconds": secs, "log_tail": tail, "error_line": err_line}
@@ -138,8 +255,8 @@ def main():
                 st["status"] = "pass"
             elif TIMEOUT_MARK.search(out + err) or rc == 124:
                 st["status"] = "timeout"
-                st["note"] = f"did not finish within {STEP_TIMEOUT}s"
-                st["error_line"] = f"timed out after {STEP_TIMEOUT}s"
+                st["note"] = f"did not finish within {step_timeout}s"
+                st["error_line"] = f"timed out after {step_timeout}s"
             elif NET_LIMIT.search(out + err):
                 st["status"] = "box_limit"
                 st["note"] = "sandbox network limit, not a README bug"
@@ -148,7 +265,7 @@ def main():
                 failed = True
                 res["first_failure"] = {"line": s["line"], "cmd": cmd, "exit_code": rc, "error_line": err_line}
             res["steps"].append(st)
-        res["status"] = "failed" if failed else "passed"
+        res["status"] = "failed" if failed else ("incomplete" if hit else "passed")
     finally:
         finish(res, a, name)
 
