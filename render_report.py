@@ -225,6 +225,17 @@ def build(res):
                  f'<pre class="mono cmd">{E(cmd)}</pre>{why}'
                  f'<div class="kv">Exit code: <b>{E(str(code))}</b></div>'
                  f'<div class="sub">{n_total - fail_idx - 1} later step(s) not run</div></div>')
+    elif status in ("invalid_url", "error"):
+        pill = ("skip", "Not checked")
+        panel = (f'<div class="callout c-skip"><div class="ch">NOT CHECKED</div>'
+                 f'<div class="reason">The README steps were not run.</div>'
+                 f'<div class="lbl">Error</div><pre class="mono">{E(str(res.get("error") or status))}</pre></div>')
+    elif status == "incomplete":
+        n_skip = sum(1 for s in steps if s.get("status") == "skip")
+        pill = ("amber", "Not finished")
+        panel = (f'<div class="callout c-amber"><div class="ch">NOT FINISHED</div>'
+                 f'<div class="reason">The overall time limit was reached before the run finished. '
+                 f'{n_pass} of {n_total} install steps passed; {n_skip} not run.</div></div>')
     elif n_total == 0:
         pill = ("skip", "No install steps found")
         panel = ('<div class="callout c-skip"><div class="ch">NO STEPS</div>'
@@ -238,6 +249,11 @@ def build(res):
         panel = (f'<div class="callout c-amber"><div class="ch">NOT FULLY VERIFIED</div>'
                  f'<div class="reason">{n_pass} of {n_total} install steps passed in a fresh sandbox; '
                  f'{n_amber} could not be verified.</div>{items}</div>')
+    elif status != "passed":
+        pill = ("skip", "Not checked")
+        panel = (f'<div class="callout c-skip"><div class="ch">NOT CHECKED</div>'
+                 f'<div class="reason">The run did not end with the status "passed" '
+                 f'(status: {E(status or "none")}).</div></div>')
     else:
         pill = ("pass", "All passed")
         panel = (f'<div class="callout c-pass"><div class="ch">ALL PASSED</div>'
