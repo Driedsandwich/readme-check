@@ -14,6 +14,9 @@ STEP_TIMEOUT = int(os.environ.get("README_CHECK_STEP_TIMEOUT", "240"))
 MAX_OUTPUT = int(os.environ.get("README_CHECK_MAX_OUTPUT", "1000000"))  # bytes kept per stream
 MIN_STEP_SECONDS = 5  # below this much time left, no further README step is started
 MAX_ERROR_LINE = 1000  # characters kept in any error_line written to the result
+MAX_CMD = 1000  # characters of a README command kept in the result (the sandbox still runs the full line)
+TAIL_LINES = 15  # output lines kept per step
+MAX_TAIL_LINE = 2000  # last characters kept of each of those lines
 FORM = "https://github.com/<owner>/<repo>"
 _OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 _REPO = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9._-]{0,99}")
@@ -22,7 +25,7 @@ TIMEOUT_MARK = re.compile(r"(PROCESS_EXECUTION_TIMEOUT|command execution timeout
 
 NET_LIMIT = re.compile(r"(Temporary failure in name resolution|Could not resolve host|Name or service not known|"
                        r"Network is unreachable|Connection timed out|Failed to establish a new connection|"
-                       r"403 Forbidden.*proxy|ERR_NETWORK|Could not connect to)", re.I)
+                       r"403 Forbidden.{0,200}proxy|ERR_NETWORK|Could not connect to)", re.I)
 CMD_START = re.compile(r"^(sudo\s+)?(pip3?|python3?|py|git|npm|npx|pnpm|yarn|uv|conda|apt(-get)?|make|cd|"
                        r"poetry|pipenv|cargo|go|node|bash|sh|export|mkdir|cp|mv|wget|curl|pytest|tox|"
                        r"docker|julia|R|gem|bundle|mvn|gradle)\b")
@@ -56,6 +59,16 @@ def normalize_github_url(url):
     if not _OWNER.fullmatch(owner) or not _REPO.fullmatch(repo) or repo in (".", ".."):
         raise ValueError(msg)
     return f"https://github.com/{owner}/{repo}"
+
+
+def _close_pipes(p, threads):
+    """Close the child's pipes. A pipe whose reader thread is still blocked (a grandchild holds it) is left alone."""
+    for stream, t in zip((p.stdout, p.stderr), threads):
+        if not t.is_alive():
+            try:
+                stream.close()
+            except OSError:
+                pass
 
 
 def run_bounded(args, timeout=None, head=False):
@@ -98,9 +111,11 @@ def run_bounded(args, timeout=None, head=False):
         p.wait()
         for t in threads:
             t.join(5)
+        _close_pipes(p, threads)
         raise
     for t in threads:
         t.join(5)  # a leftover grandchild may hold the pipe open; do not wait on it past the time limit
+    _close_pipes(p, threads)
     return (rc, bytes(bufs[0]).decode("utf-8", errors="replace"),
             bytes(bufs[1]).decode("utf-8", errors="replace"), any(dropped))
 
@@ -227,11 +242,13 @@ def main():
         info = {}
         if out_of_time():
             return
-        _, readme, _, _ = box_exec(name, f"cd {REPO_DIR} && cat $(ls README.md readme.md Readme.md README.rst README.txt README 2>/dev/null | head -1)",
-                                   timeout=cap(60), head=True, info=info)
+        readme_rc, readme, _, _ = box_exec(name, f"cd {REPO_DIR} && cat $(ls README.md readme.md Readme.md README.rst README.txt README 2>/dev/null | head -1)",
+                                           timeout=cap(60), head=True, info=info)
         if out_of_time():
             return
         res["readme"] = readme
+        if readme_rc != 0:
+            res["readme_exit_code"] = readme_rc
         if info.get("truncated"):
             res["readme_truncated"] = True
         steps = extract_steps(readme)[: a.max_steps]
@@ -250,6 +267,8 @@ def main():
         failed = False
         hit = False
         for s in steps:
+            cmd = s["cmd"]
+            s = {**s, "cmd": cmd[:MAX_CMD]}  # the result keeps a short command; the sandbox below runs the full line
             if failed:
                 res["steps"].append({**s, "status": "skip", "note": "not run (stopped at first failure)"})
                 continue
@@ -260,31 +279,40 @@ def main():
                 res["steps"].append({**s, "status": "skip", "note": "not run (overall time limit)"})
                 continue
             step_timeout = min(STEP_TIMEOUT, int(remaining))
-            cmd = s["cmd"]
             if cmd.startswith("cd "):
                 target = cmd[3:].strip()
                 cwd = target if target.startswith("/") else os.path.normpath(os.path.join(cwd, target))
                 res["steps"].append({**s, "status": "pass", "exit_code": 0, "seconds": 0, "note": "cd"})
                 continue
             rc, out, err, secs = box_exec(name, cmd, timeout=step_timeout, cwd=cwd)
-            tail = (out + "\n" + err).strip().splitlines()[-15:]
+            tail = [l[-MAX_TAIL_LINE:] for l in (out + "\n" + err).strip().splitlines()[-TAIL_LINES:]]
+            tail_text = "\n".join(tail)  # status patterns are matched only against these bounded lines
             err_line = next((l for l in reversed(tail) if re.search(r"(error|Error|ERROR|not found|No matching)", l)), tail[-1] if tail else "")[:MAX_ERROR_LINE]
             st = {**s, "exit_code": rc, "seconds": secs, "log_tail": tail, "error_line": err_line}
             if rc == 0:
                 st["status"] = "pass"
-            elif TIMEOUT_MARK.search(out + err) or rc == 124:
+            elif TIMEOUT_MARK.search(tail_text) or rc == 124:
                 st["status"] = "timeout"
                 st["note"] = f"did not finish within {step_timeout}s"
                 st["error_line"] = f"timed out after {step_timeout}s"
-            elif NET_LIMIT.search(out + err):
+                if step_timeout < STEP_TIMEOUT:
+                    res["deadline_hit"] = True  # cut by the overall time limit, not by the step's own timeout
+            elif NET_LIMIT.search(tail_text):
                 st["status"] = "box_limit"
                 st["note"] = "sandbox network limit, not a README bug"
             else:
                 st["status"] = "fail"
                 failed = True
-                res["first_failure"] = {"line": s["line"], "cmd": cmd, "exit_code": rc, "error_line": err_line}
+                res["first_failure"] = {"line": s["line"], "cmd": cmd[:MAX_CMD], "exit_code": rc, "error_line": err_line}
             res["steps"].append(st)
-        res["status"] = "failed" if failed else ("incomplete" if hit else "passed")
+        if failed:
+            res["status"] = "failed"
+        elif hit or res.get("deadline_hit"):
+            res["status"] = "incomplete"
+        elif not steps:
+            res["status"] = "no_steps"  # nothing was checked: never report "passed"
+        else:
+            res["status"] = "passed"
     finally:
         finish(res, a, name)
 

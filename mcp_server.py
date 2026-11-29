@@ -21,7 +21,7 @@ mcp = FastMCP("readme-check")
 def check_readme(url: str) -> str:
     """Run the README install steps of a public GitHub repo in a fresh Daytona sandbox.
     Accepts only https://github.com/<owner>/<repo> (optional .git or trailing /).
-    Returns JSON: status (passed / failed / clone_failed / incomplete / invalid_url / error), steps extracted,
+    Returns JSON: status (passed / failed / clone_failed / incomplete / no_steps / invalid_url / error), steps extracted,
     the first failing step (README line, command, exit code, real error line), sandbox Python version,
     repo last commit date."""
     try:
@@ -61,7 +61,7 @@ def check_readme(url: str) -> str:
         return json.dumps({"url": url, "status": "error", "error": "no result from readme_check"})
     keep = {k: r.get(k) for k in ("url", "status", "extracted", "box_python", "last_commit", "first_failure",
                                    "reason", "reason_by", "sandbox_deleted")}
-    for k in ("deadline_hit", "readme_truncated"):
+    for k in ("deadline_hit", "readme_truncated", "readme_exit_code"):
         if k in r:
             keep[k] = r[k]
     keep["steps"] = [{"line": s.get("line"), "cmd": s.get("cmd"), "status": s.get("status"),
