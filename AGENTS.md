@@ -12,18 +12,19 @@ README Check tells you, before you install anything on a real machine, whether a
 | field | meaning |
 |---|---|
 | `status` | `passed` / `failed` / `clone_failed` / `invalid_url` / `incomplete` (the overall time limit was reached; later steps were not run) / `error` (MCP only: no result) |
-| `error` | only with `invalid_url`: why the URL was refused (only `https://github.com/<owner>/<repo>` is accepted) |
+| `error` | with `invalid_url`: why the URL was refused (only `https://github.com/<owner>/<repo>` is accepted); with `error` (MCP only): why there is no result |
 | `extracted` | number of install/setup steps found in the README |
 | `steps[]` | `{line, cmd, status: pass/fail/skip/timeout/box_limit, exit_code}` in README order |
 | `first_failure` | `{line, cmd, exit_code, error_line}` — the README line that broke and the real error text |
 | `box_python`, `last_commit` | sandbox Python version and the repo's last commit date (tells "stale README" from "odd environment") |
 | `reason`, `reason_by` | one-line explanation (LLM on Nosana) or the raw error line as fallback |
-| `sandbox_deleted` | the sandbox is deleted after every run |
+| `sandbox_deleted` | `true` when the run ended by deleting its sandbox (the normal end, also after `failed` or `incomplete`) |
 | `deadline_hit`, `readme_truncated` | present when the overall time limit was reached, or when the README was longer than the output limit and only its start was read |
 
 ## How to use the answer
 
 - `invalid_url` → nothing was run; pass a plain `https://github.com/<owner>/<repo>` URL.
+- `error` → the check gave no result; this says nothing about the README.
 - `failed` → do not run the README as-is on the user's machine; report `first_failure.line` and `error_line`, and adapt (e.g. pin an older Python) before installing.
 - `box_limit` steps are sandbox network limits, not README bugs.
 - `timeout` steps did not finish in their time (240 s, or less near the overall limit); treat as unknown.

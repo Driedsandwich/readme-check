@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ sys.exit(0)
 class UrlBoundaryTest(unittest.TestCase):
     def run_check(self, url):
         tmp = tempfile.mkdtemp(prefix="rc-test-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         stub = os.path.join(tmp, "daytona")
         with open(stub, "w", encoding="utf-8") as f:
             f.write(STUB)
