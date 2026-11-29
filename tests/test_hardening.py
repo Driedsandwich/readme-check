@@ -148,13 +148,25 @@ class WallClockBound(Base):
     """A setup call hangs. After it is cut off, no later setup call may start."""
 
     def test_e2e_wall_hanging_setup_bounded(self):
-        # the first setup call gets --timeout 3 and the host waits that plus a fixed grace (30 s);
-        # the old behavior then started 3 more setup calls, each waited on for about 31 s
-        r = self.run_check(readme(1), {"FAKE_SETUP_SLEEP": 1000, "FAKE_README_SLEEP": 1000}, ["--deadline", "3"], limit=180)
-        self.assertLess(r.elapsed, 3 + 30 + 15, r.why())
+        # the first setup call gets --timeout 8 at most and the host waits that plus a fixed grace (30 s);
+        # the old behavior then started 2 more setup calls, each waited on for about 31 s
+        r = self.run_check(readme(1), {"FAKE_SETUP_SLEEP": 1000, "FAKE_README_SLEEP": 1000}, ["--deadline", "8"], limit=180)
+        self.assertLess(r.elapsed, 8 + 30 + 15, r.why())
         self.assertTrue(r.calls and r.calls[-1][0] == "delete", r.calls)
         self.assertIsNotNone(r.result, r.why())
         self.assertEqual(r.result.get("status"), "incomplete", r.why())
+
+
+class ReadmeReadRunsOut(Base):
+    """Only the README read hangs. It is cut off with nothing read; the result must not say "passed"."""
+
+    def test_e2e_setup_readme_read_out_of_time_is_incomplete(self):
+        # 8 s: the setup before the README read is quick, so the README read starts with about 8 s left
+        r = self.run_check(readme(1), {"FAKE_README_SLEEP": 1000}, ["--deadline", "8"], limit=180)
+        self.assertIsNotNone(r.result, r.why())
+        self.assertEqual(r.result.get("status"), "incomplete", r.why())
+        self.assertIs(r.result.get("deadline_hit"), True, r.why())
+        self.assertTrue(r.calls and r.calls[-1][0] == "delete", r.calls)
 
 
 class StepFloor(Base):
