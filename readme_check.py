@@ -2,7 +2,7 @@
 """README Check: run a repo's README install steps in a fresh Daytona sandbox and point at the first line that breaks.
 
 Usage:
-  python readme_check.py https://github.com/owner/repo [--out out_dir] [--keep]
+  python readme_check.py https://github.com/owner/repo [--out out_dir] [--keep] [--deadline seconds]
 
 Uses the Daytona CLI (`daytona login` once). No API key is handled by this tool.
 """
@@ -13,6 +13,7 @@ REPO_DIR = "/home/daytona/repo"
 STEP_TIMEOUT = int(os.environ.get("README_CHECK_STEP_TIMEOUT", "240"))
 MAX_OUTPUT = int(os.environ.get("README_CHECK_MAX_OUTPUT", "1000000"))  # bytes kept per stream
 MIN_STEP_SECONDS = 5  # below this much time left, no further README step is started
+MAX_ERROR_LINE = 1000  # characters kept in any error_line written to the result
 FORM = "https://github.com/<owner>/<repo>"
 _OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 _REPO = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9._-]{0,99}")
@@ -187,6 +188,14 @@ def main():
     def cap(seconds):
         return max(1, min(seconds, int(left())))
 
+    def out_of_time():
+        """Setup stops here when too little time is left: no further sandbox command except the delete in finish()."""
+        if left() < MIN_STEP_SECONDS:
+            res["deadline_hit"] = True
+            res["status"] = "incomplete"
+            return True
+        return False
+
     slug = re.sub(r"[^a-z0-9]+", "-", a.url.rstrip("/").split("/")[-1].lower())[:20]
     name = f"rc-{slug}-" + datetime.datetime.now().strftime("%H%M%S") + f"-{os.getpid() % 1000}"
     res = {"url": a.url, "sandbox": name, "started": datetime.datetime.now().isoformat(timespec="seconds"), "steps": [],
@@ -203,17 +212,25 @@ def main():
         res["clone"] = {"exit_code": rc, "seconds": secs}
         if rc != 0:
             res["status"] = "clone_failed"
-            res["error_line"] = ((err or out).strip().splitlines() or [""])[-1]
+            res["error_line"] = ((err or out).strip().splitlines() or [""])[-1][:MAX_ERROR_LINE]
+            return
+        if out_of_time():
             return
         box_exec(name, "echo 'APT::Get::Assume-Yes \"true\";' | sudo tee /etc/apt/apt.conf.d/90assumeyes >/dev/null 2>&1; true", timeout=cap(30))
+        if out_of_time():
+            return
         _, env_out, _, _ = box_exec(name, "python3 --version; uname -s -m; git -C %s log -1 --format=%%cs" % REPO_DIR, timeout=cap(60))
         env = env_out.strip().splitlines()
         res["box_python"] = env[0] if env else ""
         res["box_os"] = env[1] if len(env) > 1 else ""
         res["last_commit"] = env[2] if len(env) > 2 else ""
         info = {}
+        if out_of_time():
+            return
         _, readme, _, _ = box_exec(name, f"cd {REPO_DIR} && cat $(ls README.md readme.md Readme.md README.rst README.txt README 2>/dev/null | head -1)",
                                    timeout=cap(60), head=True, info=info)
+        if out_of_time():
+            return
         res["readme"] = readme
         if info.get("truncated"):
             res["readme_truncated"] = True
@@ -226,6 +243,8 @@ def main():
         self_clone = any(s["cmd"].startswith("git clone") and _norm(a.url) in _norm(s["cmd"].split()[2] if len(s["cmd"].split()) > 2 else "") for s in steps)
         cwd = "/home/daytona/work" if self_clone else REPO_DIR
         if self_clone:
+            if out_of_time():
+                return
             box_exec(name, "mkdir -p /home/daytona/work", timeout=cap(30))
         res["start_dir"] = cwd
         failed = False
@@ -249,7 +268,7 @@ def main():
                 continue
             rc, out, err, secs = box_exec(name, cmd, timeout=step_timeout, cwd=cwd)
             tail = (out + "\n" + err).strip().splitlines()[-15:]
-            err_line = next((l for l in reversed(tail) if re.search(r"(error|Error|ERROR|not found|No matching)", l)), tail[-1] if tail else "")
+            err_line = next((l for l in reversed(tail) if re.search(r"(error|Error|ERROR|not found|No matching)", l)), tail[-1] if tail else "")[:MAX_ERROR_LINE]
             st = {**s, "exit_code": rc, "seconds": secs, "log_tail": tail, "error_line": err_line}
             if rc == 0:
                 st["status"] = "pass"

@@ -20,8 +20,10 @@ mcp = FastMCP("readme-check")
 @mcp.tool()
 def check_readme(url: str) -> str:
     """Run the README install steps of a public GitHub repo in a fresh Daytona sandbox.
-    Returns JSON: status (passed/failed), steps extracted, the first failing step (README line,
-    command, exit code, real error line), sandbox Python version, repo last commit date."""
+    Accepts only https://github.com/<owner>/<repo> (optional .git or trailing /).
+    Returns JSON: status (passed / failed / clone_failed / incomplete / invalid_url / error), steps extracted,
+    the first failing step (README line, command, exit code, real error line), sandbox Python version,
+    repo last commit date."""
     try:
         url = readme_check.normalize_github_url(url)
     except ValueError as e:
