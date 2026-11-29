@@ -455,7 +455,7 @@ class UrlBoundaryEndToEndTest(EndToEndBase):
 
 
 # --------------------------------------------------------------------------
-# MCP server: stub `mcp` package, patched subprocess.run
+# MCP server: stub `mcp` package, patched subprocess.run and subprocess.Popen
 # --------------------------------------------------------------------------
 class _FastMCP:
     def __init__(self, *args, **kwargs):
@@ -521,12 +521,48 @@ class McpUrlBoundaryTest(unittest.TestCase):
             self.write_result(command, {"url": "(fake run)", "status": "fake_run_was_used", "steps": []})
             return subprocess.CompletedProcess(command, 0, "", "")
 
+        test = self
+
+        class FakePopen:
+            """Stands in for subprocess.Popen in the same way fake_run stands in for subprocess.run."""
+            pid = 424242
+            returncode = 0
+
+            def __init__(self, command, *args, **kwargs):
+                calls.append(list(command))
+                test.write_result(command, {"url": "(fake run)", "status": "fake_run_was_used", "steps": []})
+
+            def communicate(self, *args, **kwargs):
+                return "", ""
+
+            def wait(self, *args, **kwargs):
+                return 0
+
+            def poll(self):
+                return 0
+
+            def kill(self):
+                pass
+
+            def terminate(self):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
         env = dict(os.environ)
         env.pop("NOSANA_URL", None)
+        # never reach a real Daytona CLI from these tests, whichever way the code starts the child
+        env["DAYTONA_BIN"] = "/usr/bin/false"
         # keep the temp folders that mcp_server.py creates inside a folder that is removed afterwards
         tmp = tempfile.mkdtemp(prefix="rc-mcp-test-")
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         with mock.patch.object(self.server.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(self.server.subprocess, "Popen", FakePopen), \
+                mock.patch.object(self.server.os, "killpg", lambda *a: None), \
                 mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.object(tempfile, "tempdir", tmp):
             returned = self.server.check_readme(url)

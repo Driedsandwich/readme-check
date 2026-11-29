@@ -60,7 +60,7 @@ if "cat $(ls README" in command:
                 except BrokenPipeError:
                     break
     sys.exit(0)
-if "git -C" in command or "git clone" in command or "apt.conf" in command:
+if "git -C" in command or "git clone" in command or " clone --depth" in command or "apt.conf" in command:
     print("ok fake setup line")
     sys.exit(0)
 # a README step
