@@ -15,7 +15,7 @@ MAX_OUTPUT = int(os.environ.get("README_CHECK_MAX_OUTPUT", "1000000"))  # bytes 
 MIN_STEP_SECONDS = 5  # below this much time left, no further README step is started
 FORM = "https://github.com/<owner>/<repo>"
 _OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
-_REPO = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
+_REPO = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9._-]{0,99}")
 INSTALL = re.compile(r"(\binstall\b|^git\s+clone|^(sudo\s+)?(uv|conda|poetry|pipenv)\s+(sync|create|env|venv|install)|^python3?\s+-m\s+venv|^cd\s|^make(\s|$)|^python3?\s+setup\.py)")
 TIMEOUT_MARK = re.compile(r"(PROCESS_EXECUTION_TIMEOUT|command execution timeout|timed out after)")
 
@@ -52,7 +52,7 @@ def normalize_github_url(url):
         raise ValueError(msg)
     if repo.endswith(".git"):
         repo = repo[: -len(".git")]
-    if not _OWNER.fullmatch(owner) or not _REPO.fullmatch(repo):
+    if not _OWNER.fullmatch(owner) or not _REPO.fullmatch(repo) or repo in (".", ".."):
         raise ValueError(msg)
     return f"https://github.com/{owner}/{repo}"
 
@@ -99,7 +99,7 @@ def run_bounded(args, timeout=None, head=False):
             t.join(5)
         raise
     for t in threads:
-        t.join()
+        t.join(5)  # a leftover grandchild may hold the pipe open; do not wait on it past the time limit
     return (rc, bytes(bufs[0]).decode("utf-8", errors="replace"),
             bytes(bufs[1]).decode("utf-8", errors="replace"), any(dropped))
 

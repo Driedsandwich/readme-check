@@ -253,7 +253,8 @@ class E2EDeadlineControl(TmpMixin, unittest.TestCase):
     def setUpClass(cls):
         env = {"README_CHECK_STEP_TIMEOUT": 2, "FAKE_STEP_SLEEP": 0}
         cls.no_flag = run_check(cls.mk("ctl_noflag"), steps_readme(10), env)
-        cls.with_flag = run_check(cls.mk("ctl_flag"), steps_readme(10), env, ["--deadline", "6"])
+        # 60 s leaves room on a slow machine (6 s minus the 5 s step floor left about 1 s for 10 steps)
+        cls.with_flag = run_check(cls.mk("ctl_flag"), steps_readme(10), env, ["--deadline", "60"])
 
     # control: passes with the current code (no flag is used)
     def test_e2e_deadline_control_no_flag_status_passed(self):

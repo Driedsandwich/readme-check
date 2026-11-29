@@ -48,6 +48,10 @@ ACCEPTED = [
     ("surrounding_tabs_stripped", "\thttps://github.com/openai/baselines\t", BASELINES),
     ("surrounding_spaces_and_tabs_stripped", " \t https://github.com/openai/baselines \t ", BASELINES),
     ("repo_punctuation", "https://github.com/a-b/c.d_e-f", "https://github.com/a-b/c.d_e-f"),
+    # real repos whose names start with a dot
+    ("repo_leading_dot", "https://github.com/gpakosz/.tmux", "https://github.com/gpakosz/.tmux"),
+    ("repo_dot_github", "https://github.com/github/.github", "https://github.com/github/.github"),
+    ("repo_leading_dot_with_dot_git", "https://github.com/holman/.dotfiles.git", "https://github.com/holman/.dotfiles"),
     ("repo_case_kept", "https://github.com/openai/BaseLines", "https://github.com/openai/BaseLines"),
     ("one_char_owner_and_repo", "https://github.com/a/b", "https://github.com/a/b"),
     ("owner_with_digits", "https://github.com/user123/repo9", "https://github.com/user123/repo9"),
@@ -108,7 +112,6 @@ REJECTED = [
     ("slash_dot_git_as_segment", "https://github.com/example/repo/.git"),
     ("slash_dot_segment_after_repo", "https://github.com/example/repo/."),
     ("only_dot_git_as_repo", "https://github.com/example/.git"),
-    ("repo_leading_dot", "https://github.com/example/.repo"),
     ("owner_only_with_trailing_slash", "https://github.com/example/"),
     ("host_only", "https://github.com"),
     ("host_only_with_slash", "https://github.com/"),
