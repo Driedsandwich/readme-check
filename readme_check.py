@@ -80,7 +80,7 @@ def run_bounded(args, timeout=None, head=False):
     Returns (exit_code, stdout, stderr, truncated). On timeout the process is killed and
     subprocess.TimeoutExpired is raised.
     """
-    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     bufs = [bytearray(), bytearray()]
     dropped = [False, False]
 
@@ -314,12 +314,16 @@ def main():
                 failed = True
                 res["first_failure"] = {"line": s["line"], "cmd": cmd[:MAX_CMD], "exit_code": rc, "error_line": err_line}
             res["steps"].append(st)
+        res["verified_steps"] = sum(1 for s in res["steps"]
+                                    if s.get("status") == "pass" and s.get("note") != "cd")
         if failed:
             res["status"] = "failed"
         elif hit or res.get("deadline_hit"):
             res["status"] = "incomplete"
         elif not steps:
             res["status"] = "no_steps"  # nothing was checked: never report "passed"
+        elif res["verified_steps"] == 0 or any(s.get("status") in ("timeout", "box_limit") for s in res["steps"]):
+            res["status"] = "not_verified"
         else:
             res["status"] = "passed"
     finally:
@@ -339,7 +343,8 @@ def finish(res, a, name):
         json.dump(res, f, ensure_ascii=False, indent=2)
     passed = sum(1 for s in res["steps"] if s["status"] == "pass")
     print(json.dumps({"url": res["url"], "status": res.get("status"), "extracted": res.get("extracted"),
-                      "passed": passed, "first_failure": res.get("first_failure"), "box_python": res.get("box_python"),
+                      "passed": passed, "verified_steps": res.get("verified_steps"),
+                      "first_failure": res.get("first_failure"), "box_python": res.get("box_python"),
                       "last_commit": res.get("last_commit"), "result": path}, ensure_ascii=False))
     return res
 

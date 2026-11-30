@@ -240,6 +240,19 @@ def build(res):
         pill = ("skip", "No install steps found")
         panel = ('<div class="callout c-skip"><div class="ch">NO STEPS</div>'
                  '<div class="reason">No install commands were found in the README code blocks.</div></div>')
+    elif status == "not_verified":
+        pill = ("amber", "Not verified")
+        if n_amber:
+            items = "".join(
+                f'<div class="kv"><span class="badge b-amber">{BADGE[s["status"]][0]}</span> '
+                f'<code>{E(s.get("cmd", ""))}</code><div class="sub">{E(s.get("note", ""))}</div></div>'
+                for s in steps if s.get("status") in ("timeout", "box_limit"))
+            panel = (f'<div class="callout c-amber"><div class="ch">NOT VERIFIED</div>'
+                     f'<div class="reason">{n_pass} of {n_total} install steps passed in a fresh sandbox; '
+                     f'{n_amber} could not be verified.</div>{items}</div>')
+        else:
+            panel = ('<div class="callout c-amber"><div class="ch">NOT VERIFIED</div>'
+                     '<div class="reason">No install command was actually run in the sandbox (only cd steps).</div></div>')
     elif n_amber:
         pill = ("amber", f"{n_pass} of {n_total} passed")
         items = "".join(
