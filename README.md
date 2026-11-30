@@ -18,7 +18,7 @@ You follow a repository's install instructions and something breaks. Is it your 
 1. Creates a **fresh Daytona sandbox** (`daytona create --auto-delete 0 --ttl 30` — it is destroyed when it stops, and after 30 minutes at most).
 2. Clones the repo and reads its README.
 3. Extracts the **install/setup steps** from the README's code blocks (including indented fences inside lists; Mac-only `brew` lines and GPU-only variants are skipped; demos and servers are not run).
-4. Runs the steps **in order** inside the sandbox and stops at the **first failure**. Network limits of the sandbox are labelled `BOX LIMIT`, not blamed on the README. Steps that never finish are labelled `TIMEOUT`.
+4. Runs the steps **in order** inside the sandbox and stops at the **first failure**. Network limits of the sandbox are labelled `BOX LIMIT`, not blamed on the README. Steps that never finish are labelled `TIMEOUT`. The run ends as `passed` only when at least one real command was checked and no step was left `TIMEOUT` or `BOX LIMIT`; otherwise it ends as `not_verified` (see [CHANGELOG.md](CHANGELOG.md)).
 5. Writes `result.json` and deletes the sandbox. Your laptop never runs a single install command.
 6. `explain.py` asks an LLM served on **Nosana** (Ollama `qwen2.5:3b` on an RTX 3060-class GPU, OpenAI-compatible API) for a one-line human reason. If Nosana is unreachable it falls back to the raw error line.
 7. `render_report.py` draws the README itself with ✓ / ✗ / SKIP next to every step and a callout on the line that broke.
@@ -49,6 +49,8 @@ TensorFlow 1.14 was only published for Python 2.7–3.7, so the README worked in
 
 ## Run it
 
+The tool calls the Daytona CLI 0.231 command forms; today's Homebrew formula installs a 2.x CLI, which this version does not drive yet (see Limits).
+
 ```bash
 brew install daytonaio/cli/daytona && daytona login
 python3 -m pip install "mcp<2"           # only for the MCP server; run mcp.json from the repo root
@@ -63,7 +65,7 @@ python render_report.py out/baselines/result.json
 - The first failing step is reported; we do not yet try to auto-repair the README.
 - The extraction is rule-based (no LLM), which keeps runs repeatable.
 - A whole check stops after 25 minutes by default (`--deadline` or `README_CHECK_DEADLINE`, in seconds; cleanup can add a few minutes), and at most 1 MB of output per stream is kept on the host (`README_CHECK_MAX_OUTPUT`); the run still ends by deleting its sandbox. Only if the MCP server has to stop a stuck check from outside is the sandbox left to stop by itself.
-- Written and tested against the Daytona CLI 0.231 (`daytona create` / `exec` / `delete`). Newer CLIs that moved these commands under `daytona sandbox …` are not supported yet.
+- Written and tested against the Daytona CLI 0.231 (`daytona create` / `exec` / `delete`). Not supported yet: the 2.x CLI (checked against 2.3.0 by its help and reference only, no sandbox run). There the commands moved under `daytona sandbox …`, `--ttl` and `--auto-delete` are gone, and the old `daytona create` exits with an error, so a run stops before any sandbox is created.
 
 ## License
 
