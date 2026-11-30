@@ -21,9 +21,10 @@ mcp = FastMCP("readme-check")
 def check_readme(url: str) -> str:
     """Run the README install steps of a public GitHub repo in a fresh Daytona sandbox.
     Accepts only https://github.com/<owner>/<repo> (optional .git or trailing /).
-    Returns JSON: status (passed / failed / clone_failed / incomplete / no_steps / invalid_url / error), steps extracted,
+    Returns JSON: status (passed / not_verified / failed / clone_failed / incomplete / no_steps / invalid_url / error), steps extracted,
     the first failing step (README line, command, exit code, real error line), sandbox Python version,
-    repo last commit date."""
+    repo last commit date, verified_steps (install steps checked and passed; cd steps not counted).
+    not_verified means no step failed, but either no install command was actually checked or a timeout / box_limit step remains."""
     try:
         url = readme_check.normalize_github_url(url)
     except ValueError as e:
@@ -33,7 +34,8 @@ def check_readme(url: str) -> str:
     mcp_timeout = deadline + 300  # readme_check.py stops itself at `deadline`; this is only the backstop
     proc = subprocess.Popen([sys.executable, os.path.join(HERE, "readme_check.py"), url, "--out", out,
                              "--deadline", str(deadline)],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
     try:
         proc.wait(timeout=mcp_timeout)
     except subprocess.TimeoutExpired:
@@ -49,7 +51,8 @@ def check_readme(url: str) -> str:
     path = os.path.join(out, "result.json")
     if os.environ.get("NOSANA_URL"):
         try:
-            subprocess.run([sys.executable, os.path.join(HERE, "explain.py"), path], capture_output=True, text=True, timeout=120)
+            subprocess.run([sys.executable, os.path.join(HERE, "explain.py"), path], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:
             pass  # the explanation is optional; the result below still has the raw error line
     try:
@@ -59,8 +62,8 @@ def check_readme(url: str) -> str:
             raise ValueError("result.json is not an object")
     except (OSError, ValueError):
         return json.dumps({"url": url, "status": "error", "error": "no result from readme_check"})
-    keep = {k: r.get(k) for k in ("url", "status", "extracted", "box_python", "last_commit", "first_failure",
-                                   "reason", "reason_by", "sandbox_deleted")}
+    keep = {k: r.get(k) for k in ("url", "status", "extracted", "verified_steps", "box_python", "last_commit",
+                                   "first_failure", "reason", "reason_by", "sandbox_deleted")}
     for k in ("deadline_hit", "readme_truncated", "readme_exit_code"):
         if k in r:
             keep[k] = r[k]
