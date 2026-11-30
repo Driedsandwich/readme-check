@@ -126,11 +126,12 @@ class CutByLimit(Base):
         self.assertIs(r.result.get("deadline_hit"), True, r.why())
 
     def test_e2e_cut_control_own_timeout_is_not_incomplete(self):
-        # the step used its normal timeout (not cut by the overall limit): timeout stays "unknown", run passes
+        # the step used its normal timeout (not cut by the overall limit): timeout stays "unknown",
+        # so the run is not_verified (it was "passed" before not_verified existed), and not incomplete
         r = self.run_check(readme(["pip install a"]), {"FAKE_STEP_TEXT": "PROCESS_EXECUTION_TIMEOUT", "FAKE_STEP_RC": 1,
                                                        "README_CHECK_STEP_TIMEOUT": 5}, ["--deadline", "60"])
         self.assertEqual(r.result["steps"][0].get("status"), "timeout", r.result["steps"])
-        self.assertEqual(r.result.get("status"), "passed", r.why())
+        self.assertEqual(r.result.get("status"), "not_verified", r.why())
         self.assertFalse(r.result.get("deadline_hit", False), r.why())
 
 
