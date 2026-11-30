@@ -6,9 +6,10 @@ Usage:
 
 Uses the Daytona CLI (`daytona login` once). No API key is handled by this tool.
 """
-import argparse, datetime, json, os, re, shlex, subprocess, sys, threading, time
+import argparse, datetime, json, os, re, shlex, shutil, subprocess, sys, threading, time
 
-DAYTONA = os.environ.get("DAYTONA_BIN", "daytona")
+# DAYTONA_BIN wins; otherwise the 0.x CLI line, which Homebrew installs as `daytona-v0` next to the 2.x `daytona`.
+DAYTONA = os.environ.get("DAYTONA_BIN") or ("daytona-v0" if shutil.which("daytona-v0") else "daytona")
 REPO_DIR = "/home/daytona/repo"
 STEP_TIMEOUT = int(os.environ.get("README_CHECK_STEP_TIMEOUT", "240"))
 MAX_OUTPUT = int(os.environ.get("README_CHECK_MAX_OUTPUT", "1000000"))  # bytes kept per stream

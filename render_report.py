@@ -247,8 +247,9 @@ def build(res):
                 f'<div class="kv"><span class="badge b-amber">{BADGE[s["status"]][0]}</span> '
                 f'<code>{E(s.get("cmd", ""))}</code><div class="sub">{E(s.get("note", ""))}</div></div>'
                 for s in steps if s.get("status") in ("timeout", "box_limit"))
+            n_checked = sum(1 for s in steps if s.get("status") == "pass" and s.get("note") != "cd")
             panel = (f'<div class="callout c-amber"><div class="ch">NOT VERIFIED</div>'
-                     f'<div class="reason">{n_pass} of {n_total} install steps passed in a fresh sandbox; '
+                     f'<div class="reason">{n_checked} of {n_total} install steps passed in a fresh sandbox; '
                      f'{n_amber} could not be verified.</div>{items}</div>')
         else:
             panel = ('<div class="callout c-amber"><div class="ch">NOT VERIFIED</div>'
