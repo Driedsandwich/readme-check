@@ -49,10 +49,10 @@ TensorFlow 1.14 was only published for Python 2.7–3.7, so the README worked in
 
 ## Run it
 
-The tool calls the Daytona CLI 0.231 command forms; today's Homebrew formula installs a 2.x CLI, which this version does not drive yet (see Limits).
+The tool drives the Daytona CLI 0.x commands (`create` / `exec` / `delete`). Homebrew's `daytona` formula now installs the 2.x CLI, which this version does not drive yet, so install the 0.x line: it installs as `daytona-v0` next to `daytona`, and the tool uses `daytona-v0` when it is on PATH (or whatever `DAYTONA_BIN` names). If Homebrew refuses the tap as untrusted, it prints the `brew trust` command to run first.
 
 ```bash
-brew install daytonaio/cli/daytona && daytona login
+brew install daytonaio/cli/daytona-v0 && daytona-v0 login
 python3 -m pip install "mcp<2"           # only for the MCP server; run mcp.json from the repo root
 python readme_check.py https://github.com/openai/baselines --out out/baselines
 NOSANA_URL=https://<your-nosana-endpoint> python explain.py out/baselines/result.json
@@ -65,7 +65,7 @@ python render_report.py out/baselines/result.json
 - The first failing step is reported; we do not yet try to auto-repair the README.
 - The extraction is rule-based (no LLM), which keeps runs repeatable.
 - A whole check stops after 25 minutes by default (`--deadline` or `README_CHECK_DEADLINE`, in seconds; cleanup can add a few minutes), and at most 1 MB of output per stream is kept on the host (`README_CHECK_MAX_OUTPUT`); the run still ends by deleting its sandbox. Only if the MCP server has to stop a stuck check from outside is the sandbox left to stop by itself.
-- Written and tested against the Daytona CLI 0.231 (`daytona create` / `exec` / `delete`). Not supported yet: the 2.x CLI (checked against 2.3.0 by its help and reference only, no sandbox run). There the commands moved under `daytona sandbox …`, `--ttl` and `--auto-delete` are gone, and the old `daytona create` exits with an error, so a run stops before any sandbox is created.
+- Written and tested against the Daytona CLI 0.231 (`daytona create` / `exec` / `delete`). The 0.x line that Homebrew installs as `daytona-v0` (0.234.0) has the same commands and flags (checked by its help only, no sandbox run yet). Not supported yet: the 2.x CLI (checked against 2.3.0 by its help and reference only, no sandbox run). There the commands moved under `daytona sandbox …`, `--ttl` and `--auto-delete` are gone, and the old `daytona create` exits with an error, so a run stops before any sandbox is created.
 
 ## License
 
