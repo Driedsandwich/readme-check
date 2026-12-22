@@ -30,7 +30,7 @@ README Check tells you, before you install anything on a real machine, whether a
 - `no_steps` → nothing was run; check the README by hand or with another tool.
 - `not_verified` → treat it as unknown, not as a pass: read `steps` to see which were `timeout` / `box_limit`, or whether only `cd` steps were found (`verified_steps` is 0).
 - `failed` → do not run the README as-is on the user's machine; report `first_failure.line` and `error_line`, and adapt (e.g. pin an older Python) before installing.
-- `box_limit` steps are sandbox network limits, not README bugs.
+- `box_limit` → the step failed and its output contained a sandbox network diagnostic. The network is the likely cause, but the README may also be wrong; treat as unknown.
 - `timeout` steps did not finish in their time (240 s, or less near the overall limit); treat as unknown.
 - `incomplete` → use `deadline_hit` and `readme_truncated` to identify the limit reached. Treat steps that were not read or run as unknown.
 

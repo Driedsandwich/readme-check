@@ -391,6 +391,14 @@ class E2EOutput(TmpMixin, unittest.TestCase):
         self.assertEqual(step["status"], "box_limit")
         self.assertEqual(run.result["status"], "not_verified")
 
+    def test_e2e_output_network_diagnostic_and_package_error_is_unknown(self):
+        # The two causes cannot be told apart, so the README is neither blamed nor passed.
+        env = dict(OUT_ENV, FAKE_STEP_ERR_PREFIX="WARNING: Retrying after Connection timed out\n"
+                                                "ERROR: No matching distribution found\n")
+        run = run_check(self.mk("o_network_then_package"), steps_readme(1), env)
+        self.assertEqual(self.step(run)["status"], "box_limit")
+        self.assertEqual(run.result["status"], "not_verified")
+
     def test_e2e_output_package_error_remains_a_failure(self):
         env = dict(OUT_ENV, FAKE_STEP_ERR_PREFIX="403 Forbidden\rproxy configuration loaded\n"
                                                 "ERROR: No matching distribution found\n")
