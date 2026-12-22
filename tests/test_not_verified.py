@@ -341,7 +341,7 @@ class Render(unittest.TestCase):
     def test_render_box_limit_not_verified(self):
         steps = [{"line": 4, "cmd": "pip install a", "status": "pass", "exit_code": 0},
                  {"line": 5, "cmd": "pip install b", "status": "box_limit", "exit_code": 1,
-                  "note": "sandbox network limit, not a README bug"}]
+                  "note": "likely a sandbox network limit; the README may also be wrong"}]
         page = self.render({**self.base("not_verified", ["pip install a", "pip install b"], steps), "verified_steps": 1})
         self.assertIn("NOT VERIFIED", page)
         self.assertNotIn("ALL PASSED", page)

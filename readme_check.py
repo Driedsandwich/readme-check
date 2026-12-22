@@ -131,8 +131,10 @@ def run_bounded(args, timeout=None, head=False, info=None):
     for t in threads:
         t.join(5)  # a leftover grandchild may hold the pipe open; do not wait on it past the time limit
     _close_pipes(p, threads)
-    if info is not None and not head:
-        info["net_limit"] = any(network)
+    if info is not None:
+        info["stdout_truncated"] = dropped[0]
+        if not head:
+            info["net_limit"] = any(network)
     return (rc, bytes(bufs[0]).decode("utf-8", errors="replace"),
             bytes(bufs[1]).decode("utf-8", errors="replace"), any(dropped))
 
@@ -147,12 +149,10 @@ def box_exec(name, cmd, timeout=STEP_TIMEOUT, cwd=None, head=False, info=None):
     inner = pre + (f"cd {shlex.quote(cwd)} 2>/dev/null; {cmd}" if cwd else cmd)
     t0 = time.time()
     try:
-        rc, out, err, truncated = run_bounded([DAYTONA, "exec", name, "--timeout", str(timeout), "--",
+        rc, out, err, _ = run_bounded([DAYTONA, "exec", name, "--timeout", str(timeout), "--",
                                                "bash", "-lc", inner], timeout=timeout + 30, head=head, info=info)
     except subprocess.TimeoutExpired:
         return 124, "", f"timed out after {timeout}s", round(time.time() - t0, 1)
-    if info is not None:
-        info["truncated"] = truncated
     return rc, out, err, round(time.time() - t0, 1)
 
 
@@ -269,7 +269,7 @@ def main():
             return
         readme_rc, readme, _, _ = box_exec(name, f"cd {REPO_DIR} && cat $(ls README.md readme.md Readme.md README.rst README.txt README 2>/dev/null | head -1)",
                                            timeout=cap(60), head=True, info=info)
-        if info.get("truncated"):
+        if info.get("stdout_truncated"):
             res["readme_truncated"] = True
         if out_of_time():
             return
@@ -325,7 +325,7 @@ def main():
                     res["deadline_hit"] = True  # cut by the overall time limit, not by the step's own timeout
             elif info.get("net_limit"):
                 st["status"] = "box_limit"
-                st["note"] = "sandbox network limit, not a README bug"
+                st["note"] = "likely a sandbox network limit; the README may also be wrong"
             else:
                 st["status"] = "fail"
                 failed = True

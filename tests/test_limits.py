@@ -47,6 +47,7 @@ if cmd != "exec":
     sys.exit(0)
 command = argv[-1]
 if "cat $(ls README" in command:
+    sys.stderr.write("w" * int(os.environ.get("FAKE_README_ERR_BYTES", "0")))
     path = os.environ.get("FAKE_README")
     if path:
         with open(path, "rb") as f:
@@ -396,7 +397,9 @@ class E2EOutput(TmpMixin, unittest.TestCase):
         env = dict(OUT_ENV, FAKE_STEP_ERR_PREFIX="WARNING: Retrying after Connection timed out\n"
                                                 "ERROR: No matching distribution found\n")
         run = run_check(self.mk("o_network_then_package"), steps_readme(1), env)
-        self.assertEqual(self.step(run)["status"], "box_limit")
+        step = self.step(run)
+        self.assertEqual(step["status"], "box_limit")
+        self.assertIn("may also be wrong", step["note"])
         self.assertEqual(run.result["status"], "not_verified")
 
     def test_e2e_output_package_error_remains_a_failure(self):
@@ -422,6 +425,13 @@ class E2EReadme(TmpMixin, unittest.TestCase):
         env = {"README_CHECK_MAX_OUTPUT": 2000}
         cls.big = run_check(cls.mk("r_big"), BIG_README, env)
         cls.short = run_check(cls.mk("r_short"), steps_readme(1), env)
+
+    def test_e2e_readme_complete_with_long_stderr_is_passed(self):
+        run = run_check(self.mk("r_stderr"), steps_readme(1),
+                        {"README_CHECK_MAX_OUTPUT": 2000, "FAKE_README_ERR_BYTES": 5000})
+        r = run.need_result(self)
+        self.assertNotIn("readme_truncated", r)
+        self.assertEqual(r["status"], "passed")
 
     def test_e2e_readme_bigger_than_500000_chars_input(self):
         self.assertGreater(len(BIG_README), 500000)
