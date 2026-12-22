@@ -11,7 +11,7 @@ README Check tells you, before you install anything on a real machine, whether a
 
 | field | meaning |
 |---|---|
-| `status` | `passed` (every step that ran passed, at least one real command was checked, and no step timed out or hit a sandbox limit) / `not_verified` (no step failed, but nothing real was checked — only `cd` steps — or a `timeout` / `box_limit` step is left) / `failed` / `clone_failed` / `invalid_url` / `no_steps` (no install step was found, or the README could not be read) / `incomplete` (the overall time limit was reached; a step was cut off or not run) / `error` (MCP only: no result) |
+| `status` | `passed` (at least one real command was checked, every step that ran passed, and the README was within the output limit) / `not_verified` (no step failed, but nothing real was checked — only `cd` steps — or a `timeout` / `box_limit` step is left) / `failed` / `clone_failed` / `invalid_url` / `no_steps` (no install step was found, or the README could not be read) / `incomplete` (the overall time limit was reached or the README exceeded the output limit) / `error` (MCP only: no result) |
 | `error` | with `invalid_url`: why the URL was refused (only `https://github.com/<owner>/<repo>` is accepted); with `error` (MCP only): why there is no result |
 | `extracted` | number of install/setup steps found in the README |
 | `verified_steps` | number of steps that really ran in the sandbox and exited 0 (`cd` steps are not counted; they are recorded as `pass` without running anything) |
@@ -32,7 +32,7 @@ README Check tells you, before you install anything on a real machine, whether a
 - `failed` → do not run the README as-is on the user's machine; report `first_failure.line` and `error_line`, and adapt (e.g. pin an older Python) before installing.
 - `box_limit` steps are sandbox network limits, not README bugs.
 - `timeout` steps did not finish in their time (240 s, or less near the overall limit); treat as unknown.
-- `incomplete` → the whole check stopped at its overall time limit; treat the steps that were not run as unknown.
+- `incomplete` → use `deadline_hit` and `readme_truncated` to identify the limit reached. Treat steps that were not read or run as unknown.
 
 ## Changed
 

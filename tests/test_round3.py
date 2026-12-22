@@ -216,6 +216,13 @@ class Render(unittest.TestCase):
         self.assertNotIn("ALL PASSED", page)
         self.assertIn("NOT FINISHED", page)
 
+    def test_render_incomplete_describes_unread_readme(self):
+        steps = [{"line": 4, "cmd": "pip install a", "status": "pass", "exit_code": 0}]
+        page = self.render({**self.base("incomplete", steps), "readme_truncated": True})
+        self.assertIn("Part of the README was not read", page)
+        self.assertNotIn("ALL PASSED", page)
+        self.assertNotIn("The overall time limit was reached", page)
+
     def test_render_invalid_url_not_checked(self):
         page = self.render({"url": "file:///x", "status": "invalid_url", "error": "not an accepted GitHub repo URL",
                             "steps": []})

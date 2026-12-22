@@ -71,6 +71,8 @@ tail = os.environ.get("FAKE_STEP_TAIL") == "1"
 rc = int(os.environ.get("FAKE_STEP_RC", "0"))
 left_o, left_e = n_out, n_err
 try:
+    sys.stdout.write(os.environ.get("FAKE_STEP_OUT_PREFIX", ""))
+    sys.stderr.write(os.environ.get("FAKE_STEP_ERR_PREFIX", ""))
     while left_o > 0 or left_e > 0:
         if left_o > 0:
             k = min(4096, left_o)
@@ -370,6 +372,33 @@ class E2EOutput(TmpMixin, unittest.TestCase):
     def test_e2e_output_control_small_status_passed(self):
         self.assertEqual(self.small.need_result(self).get("status"), "passed", self.small.why())
 
+    def test_e2e_output_classifies_network_diagnostic_before_log_tail(self):
+        env = dict(OUT_ENV, FAKE_STEP_OUT_PREFIX="Could not resolve host: packages.example\n" + "progress\n" * 20)
+        run = run_check(self.mk("o_network_lines"), steps_readme(1), env)
+        step = self.step(run)
+        self.assertEqual(len(step["log_tail"]), 15)
+        self.assertNotIn("Could not resolve host", joined_log_tail(step))
+        self.assertEqual(step["status"], "box_limit")
+        self.assertEqual(run.result["status"], "not_verified")
+
+    def test_e2e_output_classifies_network_diagnostic_before_retained_bytes(self):
+        env = dict(OUT_ENV, FAKE_STEP_ERR_PREFIX="Could not resolve host: packages.example\n",
+                   FAKE_STEP_ERR_BYTES=200000, FAKE_STEP_TAIL=1)
+        run = run_check(self.mk("o_network_bytes"), steps_readme(1), env)
+        step = self.step(run)
+        self.assertIn("ERR_END_MARK", joined_log_tail(step))
+        self.assertLessEqual(len(joined_log_tail(step)), 1000)
+        self.assertEqual(step["status"], "box_limit")
+        self.assertEqual(run.result["status"], "not_verified")
+
+    def test_e2e_output_package_error_remains_a_failure(self):
+        env = dict(OUT_ENV, FAKE_STEP_ERR_PREFIX="403 Forbidden\rproxy configuration loaded\n"
+                                                "ERROR: No matching distribution found\n")
+        run = run_check(self.mk("o_package_error"), steps_readme(1), env)
+        step = self.step(run)
+        self.assertEqual(step["status"], "fail")
+        self.assertEqual(run.result["first_failure"]["error_line"], "ERROR: No matching distribution found")
+
 
 # ---------------------------------------------------------------- README size
 
@@ -377,6 +406,9 @@ BIG_README = "```bash\npip install a\n```\n" + ("z" * 79 + "\n") * 6330 + "ENDOF
 
 
 class E2EReadme(TmpMixin, unittest.TestCase):
+    big: Run
+    short: Run
+
     @classmethod
     def setUpClass(cls):
         env = {"README_CHECK_MAX_OUTPUT": 2000}
@@ -393,6 +425,31 @@ class E2EReadme(TmpMixin, unittest.TestCase):
     def test_e2e_readme_truncated_flag_true(self):
         self.assertIs(self.big.need_result(self).get("readme_truncated"), True)
 
+    def test_e2e_readme_truncated_with_passing_step_is_incomplete(self):
+        r = self.big.need_result(self)
+        self.assertEqual(r["verified_steps"], 1)
+        self.assertEqual(r["status"], "incomplete")
+        self.assertNotIn("deadline_hit", r)
+
+    def test_e2e_readme_summary_reports_truncation(self):
+        summary = json.loads(self.big.stdout)
+        self.assertIs(summary.get("readme_truncated"), True)
+        self.assertEqual(summary["status"], "incomplete")
+
+    def test_e2e_readme_truncated_without_steps_is_incomplete(self):
+        run = run_check(self.mk("r_no_visible_steps"), "# Title\n" + ("text\n" * 300) + steps_readme(1),
+                        {"README_CHECK_MAX_OUTPUT": 1000})
+        r = run.need_result(self)
+        self.assertEqual(r["steps"], [])
+        self.assertEqual(r["status"], "incomplete")
+
+    def test_e2e_readme_truncated_preserves_failure(self):
+        run = run_check(self.mk("r_failed"), BIG_README, dict(OUT_ENV))
+        r = run.need_result(self)
+        self.assertIs(r["readme_truncated"], True)
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(r["first_failure"]["cmd"], "pip install a")
+
     def test_e2e_readme_head_kept_not_tail(self):
         r = self.big.need_result(self)
         self.assertIn("pip install a", r.get("readme", ""))
@@ -405,6 +462,10 @@ class E2EReadme(TmpMixin, unittest.TestCase):
     # control
     def test_e2e_readme_control_short_not_truncated(self):
         self.assertFalse(self.short.need_result(self).get("readme_truncated", False))
+
+    def test_e2e_readme_control_whole_readme_passes(self):
+        self.assertEqual(self.short.need_result(self)["status"], "passed")
+        self.assertEqual(json.loads(self.short.stdout)["status"], "passed")
 
     def test_e2e_readme_control_short_kept_whole(self):
         self.assertIn("pip install a", self.short.need_result(self).get("readme", ""))
@@ -629,6 +690,37 @@ class McpTests(unittest.TestCase):
             return json.loads(box["ret"])
         except (ValueError, TypeError) as e:
             self.fail(f"check_readme did not return JSON: {box.get('ret')!r} ({e})")
+
+    def assert_check_directory_removed(self, h):
+        args, _ = h.check_call()
+        out = args[args.index("--out") + 1]
+        self.assertFalse(os.path.exists(out), out)
+
+    def test_mcp_removes_directory_after_returning_result(self):
+        with mcp_env("result") as (mod, h):
+            def write_result(args):
+                out = args[args.index("--out") + 1]
+                h.result = {**VALID_RESULT, "result": os.path.join(out, "result.json")}
+                McpHarness.write_result(h, args)
+
+            with mock.patch.object(h, "write_result", write_result):
+                r = self.returned(mod, h)
+            self.assertEqual(r, {**VALID_RESULT, "verified_steps": None, "first_failure": None,
+                                 "reason": None, "reason_by": None, "sandbox_deleted": None})
+            self.assert_check_directory_removed(h)
+
+    def test_mcp_removes_directory_without_a_usable_result(self):
+        for scenario in ("nofile", "badjson"):
+            with self.subTest(scenario=scenario), mcp_env(scenario) as (mod, h):
+                self.assertEqual(self.returned(mod, h),
+                                 {"url": URL, "status": "error", "error": "no result from readme_check"})
+                self.assert_check_directory_removed(h)
+
+    def test_mcp_removes_directory_after_timeout(self):
+        with mcp_env("hang") as (mod, h):
+            self.assertEqual(self.returned(mod, h),
+                             {"url": URL, "status": "error", "error": "check did not finish in time"})
+            self.assert_check_directory_removed(h)
 
     # --- the child never finishes
     def test_mcp_timeout_kills_process_group(self):

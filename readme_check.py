@@ -7,6 +7,7 @@ Usage:
 Uses the Daytona CLI (`daytona login` once). No API key is handled by this tool.
 """
 import argparse, datetime, json, os, re, shlex, shutil, subprocess, sys, threading, time
+from codecs import getincrementaldecoder
 
 # DAYTONA_BIN wins; otherwise the 0.x CLI line, which Homebrew installs as `daytona-v0` next to the 2.x `daytona`.
 DAYTONA = os.environ.get("DAYTONA_BIN") or ("daytona-v0" if shutil.which("daytona-v0") else "daytona")
@@ -27,7 +28,10 @@ TIMEOUT_MARK = re.compile(r"(PROCESS_EXECUTION_TIMEOUT|command execution timeout
 
 NET_LIMIT = re.compile(r"(Temporary failure in name resolution|Could not resolve host|Name or service not known|"
                        r"Network is unreachable|Connection timed out|Failed to establish a new connection|"
-                       r"403 Forbidden.{0,200}proxy|ERR_NETWORK|Could not connect to)", re.I)
+                       r"403 Forbidden[^\n\r\v\f\x1c-\x1e\x85\u2028\u2029]{0,200}proxy|"
+                       r"ERR_NETWORK|Could not connect to)", re.I)
+# Keep enough characters to finish the longest diagnostic across reads.
+NET_LIMIT_OVERLAP = len("403 Forbidden") + 200 + len("proxy") - 1
 CMD_START = re.compile(r"^(sudo\s+)?(pip3?|python3?|py|git|npm|npx|pnpm|yarn|uv|conda|apt(-get)?|make|cd|"
                        r"poetry|pipenv|cargo|go|node|bash|sh|export|mkdir|cp|mv|wget|curl|pytest|tox|"
                        r"docker|julia|R|gem|bundle|mvn|gradle)\b")
@@ -73,23 +77,32 @@ def _close_pipes(p, threads):
                 pass
 
 
-def run_bounded(args, timeout=None, head=False):
+def run_bounded(args, timeout=None, head=False, info=None):
     """Run a process, read stdout and stderr in chunks and keep at most MAX_OUTPUT bytes of each.
 
     head=False keeps the LAST bytes (what a step report uses), head=True keeps the FIRST bytes.
     The streams are always drained to the end, so the exit code is the real one.
+    If info is provided in tail mode, it also records whether a network diagnostic was read.
     Returns (exit_code, stdout, stderr, truncated). On timeout the process is killed and
     subprocess.TimeoutExpired is raised.
     """
     p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     bufs = [bytearray(), bytearray()]
     dropped = [False, False]
+    network = [False, False]
+    scan_network = info is not None and not head
 
     def drain(stream, buf, i):
+        decoder = getincrementaldecoder("utf-8")(errors="replace") if scan_network else None
+        overlap = ""
         while True:
             chunk = stream.read1(65536)
             if not chunk:
                 return
+            if decoder is not None and not network[i]:
+                overlap += decoder.decode(chunk)
+                network[i] = NET_LIMIT.search(overlap) is not None
+                overlap = overlap[-NET_LIMIT_OVERLAP:]
             if head:
                 room = MAX_OUTPUT - len(buf)
                 if room > 0:
@@ -118,6 +131,8 @@ def run_bounded(args, timeout=None, head=False):
     for t in threads:
         t.join(5)  # a leftover grandchild may hold the pipe open; do not wait on it past the time limit
     _close_pipes(p, threads)
+    if info is not None and not head:
+        info["net_limit"] = any(network)
     return (rc, bytes(bufs[0]).decode("utf-8", errors="replace"),
             bytes(bufs[1]).decode("utf-8", errors="replace"), any(dropped))
 
@@ -133,7 +148,7 @@ def box_exec(name, cmd, timeout=STEP_TIMEOUT, cwd=None, head=False, info=None):
     t0 = time.time()
     try:
         rc, out, err, truncated = run_bounded([DAYTONA, "exec", name, "--timeout", str(timeout), "--",
-                                               "bash", "-lc", inner], timeout=timeout + 30, head=head)
+                                               "bash", "-lc", inner], timeout=timeout + 30, head=head, info=info)
     except subprocess.TimeoutExpired:
         return 124, "", f"timed out after {timeout}s", round(time.time() - t0, 1)
     if info is not None:
@@ -254,13 +269,13 @@ def main():
             return
         readme_rc, readme, _, _ = box_exec(name, f"cd {REPO_DIR} && cat $(ls README.md readme.md Readme.md README.rst README.txt README 2>/dev/null | head -1)",
                                            timeout=cap(60), head=True, info=info)
+        if info.get("truncated"):
+            res["readme_truncated"] = True
         if out_of_time():
             return
         res["readme"] = readme
         if readme_rc != 0:
             res["readme_exit_code"] = readme_rc
-        if info.get("truncated"):
-            res["readme_truncated"] = True
         steps = extract_steps(readme)[: a.max_steps]
         res["extracted"] = len(steps)
         def _norm(u):
@@ -294,9 +309,10 @@ def main():
                 cwd = target if target.startswith("/") else os.path.normpath(os.path.join(cwd, target))
                 res["steps"].append({**s, "status": "pass", "exit_code": 0, "seconds": 0, "note": "cd"})
                 continue
-            rc, out, err, secs = box_exec(name, cmd, timeout=step_timeout, cwd=cwd)
+            info = {}
+            rc, out, err, secs = box_exec(name, cmd, timeout=step_timeout, cwd=cwd, info=info)
             tail = [l[-MAX_TAIL_LINE:] for l in (out + "\n" + err).strip().splitlines()[-TAIL_LINES:]]
-            tail_text = "\n".join(tail)  # status patterns are matched only against these bounded lines
+            tail_text = "\n".join(tail)
             err_line = next((l for l in reversed(tail) if re.search(r"(error|Error|ERROR|not found|No matching)", l)), tail[-1] if tail else "")[:MAX_ERROR_LINE]
             st = {**s, "exit_code": rc, "seconds": secs, "log_tail": tail, "error_line": err_line}
             if rc == 0:
@@ -307,7 +323,7 @@ def main():
                 st["error_line"] = f"timed out after {step_timeout}s"
                 if step_timeout < STEP_TIMEOUT:
                     res["deadline_hit"] = True  # cut by the overall time limit, not by the step's own timeout
-            elif NET_LIMIT.search(tail_text):
+            elif info.get("net_limit"):
                 st["status"] = "box_limit"
                 st["note"] = "sandbox network limit, not a README bug"
             else:
@@ -319,7 +335,7 @@ def main():
                                     if s.get("status") == "pass" and s.get("note") != "cd")
         if failed:
             res["status"] = "failed"
-        elif hit or res.get("deadline_hit"):
+        elif hit or res.get("deadline_hit") or res.get("readme_truncated"):
             res["status"] = "incomplete"
         elif not steps:
             res["status"] = "no_steps"  # nothing was checked: never report "passed"
@@ -343,10 +359,13 @@ def finish(res, a, name):
     with open(path, "w") as f:
         json.dump(res, f, ensure_ascii=False, indent=2)
     passed = sum(1 for s in res["steps"] if s["status"] == "pass")
-    print(json.dumps({"url": res["url"], "status": res.get("status"), "extracted": res.get("extracted"),
-                      "passed": passed, "verified_steps": res.get("verified_steps"),
-                      "first_failure": res.get("first_failure"), "box_python": res.get("box_python"),
-                      "last_commit": res.get("last_commit"), "result": path}, ensure_ascii=False))
+    summary = {"url": res["url"], "status": res.get("status"), "extracted": res.get("extracted"),
+               "passed": passed, "verified_steps": res.get("verified_steps"),
+               "first_failure": res.get("first_failure"), "box_python": res.get("box_python"),
+               "last_commit": res.get("last_commit"), "result": path}
+    if res.get("readme_truncated"):
+        summary["readme_truncated"] = True
+    print(json.dumps(summary, ensure_ascii=False))
     return res
 
 

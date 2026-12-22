@@ -29,39 +29,39 @@ def check_readme(url: str) -> str:
         url = readme_check.normalize_github_url(url)
     except ValueError as e:
         return json.dumps({"url": url, "status": "invalid_url", "error": str(e)})
-    out = tempfile.mkdtemp(prefix="readme-check-")
     deadline = int(os.environ.get("README_CHECK_DEADLINE", "1500"))
     mcp_timeout = deadline + 300  # readme_check.py stops itself at `deadline`; this is only the backstop
-    proc = subprocess.Popen([sys.executable, os.path.join(HERE, "readme_check.py"), url, "--out", out,
-                             "--deadline", str(deadline)],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            start_new_session=True)
-    try:
-        proc.wait(timeout=mcp_timeout)
-    except subprocess.TimeoutExpired:
+    with tempfile.TemporaryDirectory(prefix="readme-check-") as out:
+        proc = subprocess.Popen([sys.executable, os.path.join(HERE, "readme_check.py"), url, "--out", out,
+                                 "--deadline", str(deadline)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
         try:
-            os.killpg(proc.pid, signal.SIGKILL)  # the child is its own group leader (start_new_session)
-        except OSError:
-            pass
-        try:
-            proc.wait(timeout=10)
+            proc.wait(timeout=mcp_timeout)
         except subprocess.TimeoutExpired:
-            pass
-        return json.dumps({"url": url, "status": "error", "error": "check did not finish in time"})
-    path = os.path.join(out, "result.json")
-    if os.environ.get("NOSANA_URL"):
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)  # the child is its own group leader (start_new_session)
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            return json.dumps({"url": url, "status": "error", "error": "check did not finish in time"})
+        path = os.path.join(out, "result.json")
+        if os.environ.get("NOSANA_URL"):
+            try:
+                subprocess.run([sys.executable, os.path.join(HERE, "explain.py"), path], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=120)
+            except subprocess.TimeoutExpired:
+                pass  # the explanation is optional; the result below still has the raw error line
         try:
-            subprocess.run([sys.executable, os.path.join(HERE, "explain.py"), path], stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=120)
-        except subprocess.TimeoutExpired:
-            pass  # the explanation is optional; the result below still has the raw error line
-    try:
-        with open(path, encoding="utf-8") as f:
-            r = json.load(f)
-        if not isinstance(r, dict):
-            raise ValueError("result.json is not an object")
-    except (OSError, ValueError):
-        return json.dumps({"url": url, "status": "error", "error": "no result from readme_check"})
+            with open(path, encoding="utf-8") as f:
+                r = json.load(f)
+            if not isinstance(r, dict):
+                raise ValueError("result.json is not an object")
+        except (OSError, ValueError):
+            return json.dumps({"url": url, "status": "error", "error": "no result from readme_check"})
     keep = {k: r.get(k) for k in ("url", "status", "extracted", "verified_steps", "box_python", "last_commit",
                                    "first_failure", "reason", "reason_by", "sandbox_deleted")}
     for k in ("deadline_hit", "readme_truncated", "readme_exit_code"):
