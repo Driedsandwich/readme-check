@@ -233,9 +233,14 @@ def build(res):
     elif status == "incomplete":
         n_skip = sum(1 for s in steps if s.get("status") == "skip")
         pill = ("amber", "Not finished")
+        why = ""
+        if res.get("deadline_hit") or not res.get("readme_truncated"):
+            why = "The overall time limit was reached before the run finished. "
+        if res.get("readme_truncated"):
+            why += "Part of the README was not read because it exceeded the output limit. "
         panel = (f'<div class="callout c-amber"><div class="ch">NOT FINISHED</div>'
-                 f'<div class="reason">The overall time limit was reached before the run finished. '
-                 f'{n_pass} of {n_total} install steps passed; {n_skip} not run.</div></div>')
+                 f'<div class="reason">{why}{n_pass} of {n_total} extracted install steps passed; '
+                 f'{n_skip} not run.</div></div>')
     elif n_total == 0:
         pill = ("skip", "No install steps found")
         panel = ('<div class="callout c-skip"><div class="ch">NO STEPS</div>'
