@@ -10,6 +10,11 @@
 - Without `DAYTONA_BIN`, the tool now calls `daytona-v0` when it is on PATH (the 0.x CLI line, installed by `brew install daytonaio/cli/daytona-v0`), and `daytona` otherwise.
 - Sandbox commands, the checker started by the MCP server and the explanation step no longer read the caller's standard input (the MCP server talks over stdio).
 
+- `cd` runs in the sandbox. A line such as `cd src && make install` is executed as written, and later steps continue in the folder it ends in. A `cd` into a missing folder stops the run as `not_verified`; before, later steps ran in another folder.
+- Install steps beyond `--max-steps` end the run as `incomplete` with `steps_over_limit`, not `passed`.
+- Lines continued with a backslash are one step, and a README that clones its own repo with options (`--depth 1`) starts in an empty folder.
+- `explain.py` keeps the original `result.json` when its write fails.
+
 ### Known limits
 
 - The Daytona CLI 2.x is not supported yet (checked against 2.3.0 by its help and reference only). Use the 0.x line (`daytona-v0`, 0.234.0 checked by its help only). See the Limits section of the README.

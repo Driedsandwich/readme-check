@@ -146,7 +146,7 @@ def sh(args, timeout=None):
 
 def box_exec(name, cmd, timeout=STEP_TIMEOUT, cwd=None, head=False, info=None):
     pre = "export DEBIAN_FRONTEND=noninteractive PIP_NO_INPUT=1 PIP_DISABLE_PIP_VERSION_CHECK=1; "
-    inner = pre + (f"cd {shlex.quote(cwd)} 2>/dev/null; {cmd}" if cwd else cmd)
+    inner = pre + (f"cd {shlex.quote(cwd)} || exit 1; {cmd}" if cwd else cmd)
     t0 = time.time()
     try:
         rc, out, err, _ = run_bounded([DAYTONA, "exec", name, "--timeout", str(timeout), "--",
@@ -154,6 +154,38 @@ def box_exec(name, cmd, timeout=STEP_TIMEOUT, cwd=None, head=False, info=None):
     except subprocess.TimeoutExpired:
         return 124, "", f"timed out after {timeout}s", round(time.time() - t0, 1)
     return rc, out, err, round(time.time() - t0, 1)
+
+
+HOME_DIR = "/home/daytona"
+NO_FOLDER = "folder not found in the sandbox; a README line this tool does not run may create it"
+CD_PART = re.compile(r"""cd\s+("[^"$`]+"|'[^']+'|[^\s"'$`();&|<>]+)""")
+CD_FAILED = re.compile(r"\bcd: .*(No such file or directory|Not a directory)")
+
+
+def folder_after(cwd, cmd):
+    """Working folder after `cmd` succeeded: follows each plain `cd <folder>` of a line joined with && or ;."""
+    for part in re.split(r"&&|;", re.sub(r"\s+#.*$", "", cmd)):
+        m = CD_PART.fullmatch(part.strip())
+        if m:
+            target = m.group(1).strip("\"'")
+            if target == "~" or target.startswith("~/"):
+                target = HOME_DIR + target[1:]
+            cwd = os.path.normpath(os.path.join(cwd, target))
+    return cwd
+
+
+def join_continued(block):
+    """Join lines ending in a backslash with the next one; the joined line keeps the first line number."""
+    out, pending = [], None
+    for ln, raw in block:
+        if pending:
+            ln, raw = pending[0], pending[1] + " " + raw.strip()
+        if raw.rstrip().endswith("\\"):
+            pending = (ln, raw.rstrip()[:-1].rstrip())
+        else:
+            out.append((ln, raw))
+            pending = None
+    return out + ([pending] if pending else [])
 
 
 def extract_steps(readme):
@@ -175,7 +207,7 @@ def extract_steps(readme):
         i += 1
         if lang and lang not in ("", "bash", "sh", "shell", "console", "zsh", "shell-session", "text", "sh-session"):
             continue
-        for ln, raw in block:
+        for ln, raw in join_continued(block):
             line = raw.strip()
             if line.startswith("$ "):
                 line = line[2:]
@@ -276,13 +308,16 @@ def main():
         res["readme"] = readme
         if readme_rc != 0:
             res["readme_exit_code"] = readme_rc
-        steps = extract_steps(readme)[: a.max_steps]
+        found = extract_steps(readme)
+        steps = found[: a.max_steps]
+        if len(found) > len(steps):
+            res["steps_over_limit"] = len(found) - len(steps)
         res["extracted"] = len(steps)
         def _norm(u):
             u = u.strip().rstrip("/")
             u = re.sub(r"\.git$", "", u)
             return "/".join(u.lower().split("/")[-2:])
-        self_clone = any(s["cmd"].startswith("git clone") and _norm(a.url) in _norm(s["cmd"].split()[2] if len(s["cmd"].split()) > 2 else "") for s in steps)
+        self_clone = any(s["cmd"].startswith("git clone") and any(_norm(a.url) in _norm(t) for t in s["cmd"].split()[2:]) for s in steps)
         cwd = "/home/daytona/work" if self_clone else REPO_DIR
         if self_clone:
             if out_of_time():
@@ -291,11 +326,15 @@ def main():
         res["start_dir"] = cwd
         failed = False
         hit = False
+        lost = False  # a `cd` did not work, so later steps have no known folder to run in
         for s in steps:
             cmd = s["cmd"]
             s = {**s, "cmd": cmd[:MAX_CMD]}  # the result keeps a short command; the sandbox below runs the full line
             if failed:
                 res["steps"].append({**s, "status": "skip", "note": "not run (stopped at first failure)"})
+                continue
+            if lost:
+                res["steps"].append({**s, "status": "skip", "note": "not run (the folder of an earlier cd was not found)"})
                 continue
             remaining = left()
             if hit or remaining < MIN_STEP_SECONDS:
@@ -304,11 +343,7 @@ def main():
                 res["steps"].append({**s, "status": "skip", "note": "not run (overall time limit)"})
                 continue
             step_timeout = min(STEP_TIMEOUT, int(remaining))
-            if cmd.startswith("cd "):
-                target = cmd[3:].strip()
-                cwd = target if target.startswith("/") else os.path.normpath(os.path.join(cwd, target))
-                res["steps"].append({**s, "status": "pass", "exit_code": 0, "seconds": 0, "note": "cd"})
-                continue
+            only_cd = CD_PART.fullmatch(re.sub(r"\s+#.*$", "", cmd)) is not None
             info = {}
             rc, out, err, secs = box_exec(name, cmd, timeout=step_timeout, cwd=cwd, info=info)
             tail = [l[-MAX_TAIL_LINE:] for l in (out + "\n" + err).strip().splitlines()[-TAIL_LINES:]]
@@ -317,6 +352,13 @@ def main():
             st = {**s, "exit_code": rc, "seconds": secs, "log_tail": tail, "error_line": err_line}
             if rc == 0:
                 st["status"] = "pass"
+                cwd = folder_after(cwd, cmd)
+                if only_cd:
+                    st["note"] = "cd"
+            elif CD_FAILED.search(tail_text):
+                st["status"] = "skip"
+                st["note"] = NO_FOLDER
+                lost = True
             elif TIMEOUT_MARK.search(tail_text) or rc == 124:
                 st["status"] = "timeout"
                 st["note"] = f"did not finish within {step_timeout}s"
@@ -335,11 +377,11 @@ def main():
                                     if s.get("status") == "pass" and s.get("note") != "cd")
         if failed:
             res["status"] = "failed"
-        elif hit or res.get("deadline_hit") or res.get("readme_truncated"):
+        elif hit or res.get("deadline_hit") or res.get("readme_truncated") or res.get("steps_over_limit"):
             res["status"] = "incomplete"
         elif not steps:
             res["status"] = "no_steps"  # nothing was checked: never report "passed"
-        elif res["verified_steps"] == 0 or any(s.get("status") in ("timeout", "box_limit") for s in res["steps"]):
+        elif lost or res["verified_steps"] == 0 or any(s.get("status") in ("timeout", "box_limit") for s in res["steps"]):
             res["status"] = "not_verified"
         else:
             res["status"] = "passed"
@@ -356,7 +398,7 @@ def finish(res, a, name):
             res["sandbox_deleted"] = False
     res["finished"] = datetime.datetime.now().isoformat(timespec="seconds")
     path = os.path.join(a.out, "result.json")
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(res, f, ensure_ascii=False, indent=2)
     passed = sum(1 for s in res["steps"] if s["status"] == "pass")
     summary = {"url": res["url"], "status": res.get("status"), "extracted": res.get("extracted"),
@@ -365,6 +407,8 @@ def finish(res, a, name):
                "last_commit": res.get("last_commit"), "result": path}
     if res.get("readme_truncated"):
         summary["readme_truncated"] = True
+    if res.get("steps_over_limit"):
+        summary["steps_over_limit"] = res["steps_over_limit"]
     print(json.dumps(summary, ensure_ascii=False))
     return res
 

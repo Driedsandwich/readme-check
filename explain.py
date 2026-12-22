@@ -24,7 +24,8 @@ def ask(base, prompt, timeout=40):
 
 def main():
     path = sys.argv[1]
-    res = json.load(open(path))
+    with open(path, encoding="utf-8") as f:
+        res = json.load(f)
     ff = res.get("first_failure")
     if not ff:
         print("no failure to explain")
@@ -43,7 +44,14 @@ def main():
         except Exception as e:  # keep the demo moving
             print("Nosana call failed, using raw error line:", e, file=sys.stderr)
     res["reason"], res["reason_by"] = reason, by
-    json.dump(res, open(path, "w"), ensure_ascii=False, indent=2)
+    tmp = path + ".tmp"  # replace in one go, so a failed write leaves the original result
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(res, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
     print(json.dumps({"reason": reason, "reason_by": by}, ensure_ascii=False))
 
 

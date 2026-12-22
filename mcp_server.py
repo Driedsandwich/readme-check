@@ -64,7 +64,7 @@ def check_readme(url: str) -> str:
             return json.dumps({"url": url, "status": "error", "error": "no result from readme_check"})
     keep = {k: r.get(k) for k in ("url", "status", "extracted", "verified_steps", "box_python", "last_commit",
                                    "first_failure", "reason", "reason_by", "sandbox_deleted")}
-    for k in ("deadline_hit", "readme_truncated", "readme_exit_code"):
+    for k in ("deadline_hit", "readme_truncated", "readme_exit_code", "steps_over_limit"):
         if k in r:
             keep[k] = r[k]
     keep["steps"] = [{"line": s.get("line"), "cmd": s.get("cmd"), "status": s.get("status"),

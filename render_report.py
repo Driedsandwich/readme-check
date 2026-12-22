@@ -234,10 +234,12 @@ def build(res):
         n_skip = sum(1 for s in steps if s.get("status") == "skip")
         pill = ("amber", "Not finished")
         why = ""
-        if res.get("deadline_hit") or not res.get("readme_truncated"):
+        if res.get("deadline_hit") or not (res.get("readme_truncated") or res.get("steps_over_limit")):
             why = "The overall time limit was reached before the run finished. "
         if res.get("readme_truncated"):
             why += "Part of the README was not read because it exceeded the output limit. "
+        if res.get("steps_over_limit"):
+            why += f"{int(res['steps_over_limit'])} more install steps were over the step limit and not checked. "
         panel = (f'<div class="callout c-amber"><div class="ch">NOT FINISHED</div>'
                  f'<div class="reason">{why}{n_pass} of {n_total} extracted install steps passed; '
                  f'{n_skip} not run.</div></div>')
@@ -256,6 +258,11 @@ def build(res):
             panel = (f'<div class="callout c-amber"><div class="ch">NOT VERIFIED</div>'
                      f'<div class="reason">{n_checked} of {n_total} install steps passed in a fresh sandbox; '
                      f'{n_amber} could not be verified.</div>{items}</div>')
+        elif any(s.get("status") == "skip" for s in steps):
+            first = next(s for s in steps if s.get("status") == "skip")
+            panel = (f'<div class="callout c-amber"><div class="ch">NOT VERIFIED</div>'
+                     f'<div class="reason">The run stopped at <code>{E(first.get("cmd", ""))}</code>: '
+                     f'{E(first.get("note", ""))}.</div></div>')
         else:
             panel = ('<div class="callout c-amber"><div class="ch">NOT VERIFIED</div>'
                      '<div class="reason">No install command was actually run in the sandbox (only cd steps).</div></div>')
