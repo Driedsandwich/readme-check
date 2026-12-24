@@ -14,7 +14,22 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import readme_check
 
-mcp = FastMCP("readme-check")
+
+class StrictArguments(FastMCP):
+    """Reject misspelled argument names. The SDK would drop them and use the defaults."""
+
+    async def call_tool(self, name, arguments, *args, **kwargs):
+        for tool in await self.list_tools():
+            if tool.name == name:
+                allowed = list(tool.inputSchema.get("properties", {}))
+                unknown = [key for key in arguments or {} if key not in allowed]
+                if unknown:
+                    raise ValueError(f"Unknown argument: {', '.join(unknown)}. "
+                                    f"{name} accepts: {', '.join(allowed) or '(no arguments)'}.")
+        return await super().call_tool(name, arguments, *args, **kwargs)
+
+
+mcp = StrictArguments("readme-check")
 
 
 @mcp.tool()
