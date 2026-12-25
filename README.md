@@ -2,7 +2,7 @@
 
 **Does this README actually install? Run it in a fresh Daytona sandbox and get pointed at the exact line where it breaks — for humans and for AI agents.**
 
-What is different: it takes **a public GitHub repo URL as-is** (it reads Markdown fenced shell blocks; tested today on openai/baselines and Textualize/rich) (nothing to set up on the maintainer's side), it shows the **sandbox Python version and the repo's last commit date next to the real error** so a stale README can be told apart from an odd environment, and it gives **AI agents an MCP tool** to call before they install anything on a real machine.
+What is different: it takes **a public GitHub repo URL as-is** (it reads Markdown fenced shell blocks; tested on 2026-11-15 on openai/baselines and Textualize/rich) (nothing to set up on the maintainer's side), it shows the **sandbox Python version and the repo's last commit date next to the real error** so a stale README can be told apart from an odd environment, and it gives **AI agents an MCP tool** to call before they install anything on a real machine.
 
 Built at Daytona HackSprint Tokyo (2026-11-15).
 
@@ -31,21 +31,21 @@ You follow a repository's install instructions and something breaks. Is it your 
 claude -p --mcp-config mcp.json --allowedTools mcp__readme-check__check_readme "Check https://github.com/openai/baselines with check_readme and tell me which step breaks."
 ```
 
-Verified today: Claude Code called `check_readme` and answered that README line 57 `pip install tensorflow==1.14` fails because the sandbox runs Python 3.14.10 and no matching distribution exists, and that the 2 later steps were not run. The CLI also prints a one-line JSON summary, and `result.json` is machine-readable. See [AGENTS.md](AGENTS.md).
+Verified on 2026-11-15: Claude Code called `check_readme` and answered that README line 57 `pip install tensorflow==1.14` fails because the sandbox runs Python 3.14.10 and no matching distribution exists, and that the 2 later steps were not run. The CLI also prints a one-line JSON summary, and `result.json` is machine-readable. See [AGENTS.md](AGENTS.md).
 
-## Real results from today's runs
+## Real results from the 2026-11-15 runs
 
 | Repo | Sandbox | Result |
 |---|---|---|
 | [Textualize/rich](https://github.com/Textualize/rich) | Debian 13 (per apt log), Python 3.14.10 | 1 install step extracted · passed (12 s; rich was already present in the sandbox image, so this shows the pass path, not a fresh install) |
 | [openai/baselines](https://github.com/openai/baselines) (last commit 2020-01-31) | Debian 13 (per apt log), Python 3.14.10 | 4 steps passed, stopped at README line 57 `pip install tensorflow==1.14` → `ERROR: No matching distribution found for tensorflow==1.14` (exit 1). The next 2 steps were not run. |
 
-TensorFlow 1.14 was only published for Python 2.7–3.7, so the README worked in 2019 but not in today's default sandbox (Python 3.14). README Check shows the environment it used next to the error, so you can tell "the README is stale" from "my environment is odd".
+TensorFlow 1.14 was only published for Python 2.7–3.7, so the README worked in 2019 but not in the default sandbox used on 2026-11-15 (Python 3.14). README Check shows the environment it used next to the error, so you can tell "the README is stale" from "my environment is odd".
 
 ## How Daytona and Nosana are used
 
-- **Daytona**: every check gets its own throwaway Linux machine (`daytona create` took 3.3–3.8 s wall-clock in today's runs; Git, pip and passwordless sudo inside). Clone, install and fail there — never on the user's or the agent's host. Driven through the Daytona CLI (`create`, `exec --timeout`, `delete`); `daytona exec` returns the command's real exit code.
-- **Nosana**: the explanation model runs on a Nosana GPU deployment (decentralised GPU marketplace): Ollama `qwen2.5:3b` on an RTX 3060-class GPU, called through its OpenAI-compatible `/v1/chat/completions`. Verified today on openai/baselines; the LLM-written line (may be imprecise — the facts are the exit code and the pip error line) was: "The build failed because the required version of TensorFlow (1.14) could not be installed, likely due to it being outdated or removed. The README should recommend using the latest stable version instead.". Note: the stock Ollama template's model store was read-only, so we redeployed with `OLLAMA_MODELS=/tmp/ollama-models` and pulled the model through the API.
+- **Daytona**: every check gets its own throwaway Linux machine (`daytona create` took 3.3–3.8 s wall-clock in the 2026-11-15 runs; Git, pip and passwordless sudo inside). Clone, install and fail there — never on the user's or the agent's host. Driven through the Daytona CLI (`create`, `exec --timeout`, `delete`); `daytona exec` returns the command's real exit code.
+- **Nosana**: the explanation model runs on a Nosana GPU deployment (decentralised GPU marketplace): Ollama `qwen2.5:3b` on an RTX 3060-class GPU, called through its OpenAI-compatible `/v1/chat/completions`. Verified on 2026-11-15 on openai/baselines; the LLM-written line (may be imprecise — the facts are the exit code and the pip error line) was: "The build failed because the required version of TensorFlow (1.14) could not be installed, likely due to it being outdated or removed. The README should recommend using the latest stable version instead.". Note: the stock Ollama template's model store was read-only, so we redeployed with `OLLAMA_MODELS=/tmp/ollama-models` and pulled the model through the API.
 
 ## Run it
 
@@ -54,9 +54,9 @@ The tool drives the Daytona CLI 0.x commands (`create` / `exec` / `delete`). Hom
 ```bash
 brew install daytonaio/cli/daytona-v0 && daytona-v0 login
 python3 -m pip install "mcp<2"           # only for the MCP server; run mcp.json from the repo root
-python readme_check.py https://github.com/openai/baselines --out out/baselines
-NOSANA_URL=https://<your-nosana-endpoint> python explain.py out/baselines/result.json
-python render_report.py out/baselines/result.json
+python3 readme_check.py https://github.com/openai/baselines --out out/baselines
+NOSANA_URL=https://<your-nosana-endpoint> python3 explain.py out/baselines/result.json
+python3 render_report.py out/baselines/result.json
 ```
 
 ## Limits (honest list)
