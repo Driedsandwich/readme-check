@@ -19,7 +19,7 @@ You follow a repository's install instructions and something breaks. Is it your 
 2. Clones the repo and reads its README. If reading fails, no install commands are run and the result includes `readme_exit_code`. This yields `no_steps`, or `incomplete` if the output or overall time limit was reached.
 3. Extracts the **install/setup steps** from the README's code blocks (including indented fences inside lists; Mac-only `brew` lines and GPU-only variants are skipped; demos and servers are not run).
 4. Runs the steps **in order** inside the sandbox and stops at the **first failure**. A failed step whose output shows a sandbox network problem is labelled `BOX LIMIT` and counted as unknown, because the README may also be wrong. Steps that never finish are labelled `TIMEOUT`. A `passed` result requires at least one checked install command, passing steps, and a README within the output limit. If the README exceeds the output limit, only complete lines and complete backslash continuations are checked. The result is `incomplete` with `readme_truncated` unless a step failed. Install steps beyond `--max-steps` (12) are not run and make the result `incomplete` with `steps_over_limit`. A run with only `cd` steps, with a `cd` into a folder that does not exist in the sandbox, or with steps left `TIMEOUT` or `BOX LIMIT` can end as `not_verified` (see [CHANGELOG.md](CHANGELOG.md)).
-5. Writes `result.json` and deletes the sandbox. Your laptop never runs a single install command.
+5. Deletes the sandbox (unless you pass `--keep`) and writes the completed result to `result.json`. Your laptop never runs a single install command.
 6. `explain.py` asks an LLM served on **Nosana** (Ollama `qwen2.5:3b` on an RTX 3060-class GPU, OpenAI-compatible API) for a one-line human reason. If Nosana is unreachable it falls back to the raw error line.
 7. `render_report.py` draws the README itself with ✓ / ✗ / SKIP next to every step and a callout on the line that broke.
 
@@ -58,6 +58,8 @@ python3 readme_check.py https://github.com/openai/baselines --out out/baselines
 NOSANA_URL=https://<your-nosana-endpoint> python3 explain.py out/baselines/result.json
 python3 render_report.py out/baselines/result.json
 ```
+
+Before a check, the CLI moves any existing `result.json` in the output directory to `result.json.previous`. If that name is taken, it uses the first free numbered name (`result.json.previous.1`, `.2`, and so on). If the move fails, the check stops before creating a sandbox. If sandbox creation fails, the CLI exits nonzero with no new `result.json` and prints one line to stderr with the previous result's location, if there was one to move.
 
 ## Limits (honest list)
 
