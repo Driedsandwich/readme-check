@@ -50,6 +50,38 @@ sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
+CONCURRENT_RECHECK = """
+import os, runpy, subprocess, sys
+
+popen = subprocess.Popen
+replace = os.replace
+other_started = False
+
+def run_other_check():
+    global other_started
+    if other_started:
+        return
+    other_started = True
+    other = subprocess.run([sys.executable, '-B', *sys.argv], capture_output=True,
+                           env=dict(os.environ, FAKE_CREATE_FAIL='1'), timeout=10)
+    assert other.returncode == 2 and b'create refused' in other.stderr, other
+
+def replace_after_other_check(source, target):
+    if os.path.basename(source) == 'result.json':
+        run_other_check()
+    replace(source, target)
+
+def create_after_other_check(args, *more, **kwargs):
+    if args[1:2] == ['create']:
+        run_other_check()
+    return popen(args, *more, **kwargs)
+
+subprocess.Popen = create_after_other_check
+os.replace = replace_after_other_check
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
 
 class ResultRecheck(unittest.TestCase):
     def setUp(self):
@@ -162,6 +194,19 @@ class ResultRecheck(unittest.TestCase):
         self.assertFalse(self.previous.exists())
         self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
 
+    def test_recheck_continues_when_another_check_already_archived_the_result(self):
+        self.out.mkdir()
+        saved = b'{"status":"failed"}'
+        self.current.write_bytes(saved)
+        self.current.chmod(0o600)
+        proc = self.check(wrapper=CONCURRENT_RECHECK)
+        self.assertEqual(proc.returncode, 0, proc)
+        self.assertEqual(json.loads(self.current.read_bytes())["status"], "passed")
+        if os.name == "posix":
+            self.assertEqual(self.current.stat().st_mode & 0o777, 0o600)
+        backups = list(self.out.glob("result.json.previous*"))
+        self.assertEqual([path.read_bytes() for path in backups], [saved])
+
     def test_partial_write_never_publishes_a_result(self):
         self.out.mkdir()
         self.current.write_bytes(b'{"status":"passed"}')
@@ -201,6 +246,20 @@ class ResultRecheck(unittest.TestCase):
         self.assertEqual(self.current.stat().st_mode & 0o777, 0o600)
         self.assertTrue(self.previous.exists())
         self.assertEqual(self.previous.stat().st_mode & 0o777, 0o600)
+
+    @unittest.skipUnless(os.name == "posix", "symbolic links without extra privileges")
+    def test_recheck_updates_a_result_at_a_symbolic_link_target(self):
+        self.out.mkdir()
+        target = self.root / "shared.json"
+        saved = b'{"status":"failed"}'
+        target.write_bytes(saved)
+        self.current.symlink_to(Path("..") / target.name)
+        proc = self.check()
+        self.assertEqual(proc.returncode, 0, proc)
+        self.assertEqual(json.loads(proc.stdout)["result"], str(self.current))
+        self.assertEqual(json.loads(target.read_bytes())["status"], "passed")
+        self.assertTrue(self.current.is_symlink())
+        self.assertEqual(target.with_suffix(".json.previous").read_bytes(), saved)
 
     def test_invalid_url_keeps_its_verdict_and_archives_an_empty_file(self):
         self.out.mkdir()

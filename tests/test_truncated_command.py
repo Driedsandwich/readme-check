@@ -28,3 +28,16 @@ class TruncatedCommand(test_round3.Base):
         self.assertEqual(run.result["status"], "incomplete", run.result)
         self.assertEqual([s["cmd"] for s in run.result["steps"]], ["pip install first"])
         self.assertEqual(run.result["verified_steps"], 1)
+
+    def test_backslash_in_a_shell_comment_does_not_hide_a_complete_step(self):
+        prefix = '```bash\npip install "example[extra]" # path: C:\\example\\\n'
+        run = self.run_check(prefix + "pip install second\n```\n", {"README_CHECK_MAX_OUTPUT": len(prefix) + 3})
+        self.assertEqual(run.result["status"], "incomplete", run.result)
+        self.assertEqual([s["cmd"] for s in run.result["steps"]], [prefix.splitlines()[-1]])
+        self.assertEqual(run.result["verified_steps"], 1)
+
+    def test_hash_inside_a_quoted_argument_does_not_complete_a_continuation(self):
+        prefix = '```bash\npip install "example # part\\\n'
+        run = self.run_check(prefix + 'two"\n```\n', {"README_CHECK_MAX_OUTPUT": len(prefix) + 1})
+        self.assertEqual(run.result["status"], "incomplete", run.result)
+        self.assertEqual(run.result["steps"], [])

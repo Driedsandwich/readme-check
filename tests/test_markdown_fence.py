@@ -35,6 +35,16 @@ class MarkdownFence(unittest.TestCase):
         self.assertEqual(result["status"], "failed", result)
         self.assertEqual(result["first_failure"]["line"], 4)
 
+    def test_shell_fence_ends_at_the_next_list_item(self):
+        fixture = (
+            "1. Prepare\n   ```bash\n   pip install ok\n"
+            "2. Documentation\n   ````markdown\n   pip install bad\n   ````\n"
+        )
+        result = self.check_readme(fixture)
+        self.assertEqual(result["status"], "passed", result)
+        self.assertEqual([(s["line"], s["cmd"]) for s in result["steps"]], [(3, "pip install ok")])
+        self.assertIn('class="mk">2.</span>Documentation', render_report.build(result))
+
     def test_shell_language_with_an_attached_annotation_is_still_supported(self):
         result = self.check_readme("```bash{1}\npip install ok\n```\n")
         self.assertEqual([(step["line"], step["cmd"]) for step in result["steps"]], [(2, "pip install ok")])
