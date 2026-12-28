@@ -10,6 +10,8 @@ import argparse, datetime, json, os, re, shlex, shutil, stat, subprocess, sys, t
 from codecs import getincrementaldecoder
 from typing import NoReturn, Optional, Tuple
 
+from markdown_fences import closing_fence, leaves_list, list_content_indent, opening_fence
+
 # DAYTONA_BIN wins; otherwise the 0.x CLI line, which Homebrew installs as `daytona-v0` next to the 2.x `daytona`.
 DAYTONA = os.environ.get("DAYTONA_BIN") or ("daytona-v0" if shutil.which("daytona-v0") else "daytona")
 REPO_DIR = "/home/daytona/repo"
@@ -37,8 +39,10 @@ CMD_START = re.compile(r"^(sudo\s+)?(pip3?|python3?|py|git|npm|npx|pnpm|yarn|uv|
                        r"poetry|pipenv|cargo|go|node|bash|sh|export|mkdir|cp|mv|wget|curl|pytest|tox|"
                        r"docker|julia|R|gem|bundle|mvn|gradle)\b")
 SKIP_LINE = re.compile(r"^(brew\s|open\s|code\s|start\s|choco\s|winget\s|xcode-select)")
-FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})(\s*([\w+-]*).*)$")
 GPU_HINT = re.compile(r"(cuda|gpu|nvidia|cudnn)", re.I)
+# Match comments after simple shell words, including quoted or escaped arguments.
+SIMPLE_WORD = r"""(?:[^ \t\\'"`$|&;<>()]|\\.|'[^']*'|"(?:[^"\\`$]|\\.)*")+"""
+SIMPLE_SHELL_COMMENT = re.compile(rf"^[ \t]*(?:\$ )?(?:{SIMPLE_WORD}[ \t]+)*#")
 
 
 def normalize_github_url(url):
@@ -181,13 +185,19 @@ def join_continued(block, *, complete=True):
     out, pending = [], None
     for ln, raw in block:
         if pending:
-            ln, raw = pending[0], pending[1] + " " + raw.strip()
+            ln, raw = pending[0], pending[1].rstrip()[:-1].rstrip() + " " + raw.strip()
         if raw.rstrip().endswith("\\"):
-            pending = (ln, raw.rstrip()[:-1].rstrip())
+            pending = (ln, raw)
         else:
             out.append((ln, raw))
             pending = None
-    return out + ([pending] if pending and complete else [])
+    if pending:
+        ln, raw = pending
+        if complete:
+            out.append((ln, raw.rstrip()[:-1].rstrip()))
+        elif SIMPLE_SHELL_COMMENT.match(raw):
+            out.append(pending)  # a backslash in a comment does not continue the command
+    return out
 
 
 def extract_steps(readme, *, truncated=False):
@@ -197,22 +207,25 @@ def extract_steps(readme, *, truncated=False):
         last_break = max(readme.rfind("\n"), readme.rfind("\r"))
         readme = readme[:last_break + 1]
     steps, lines = [], readme.splitlines()
+    list_indents = []
     i, n = 0, len(lines)
     while i < n:
-        m = FENCE.match(lines[i])
-        if not m or (m[2][0] == "`" and "`" in m[3]):
+        list_indent = list_content_indent(lines[i], list_indents)
+        m = opening_fence(lines[i])
+        if not m:
             i += 1
             continue
         indent, fence, lang = m[1], m[2], m[4].lower()
-        closing_fence = re.compile(rf"^\s*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$")
+        close = closing_fence(fence)
         start = i
         i += 1
         block = []
-        while i < n and not closing_fence.match(lines[i]):
+        while i < n and not leaves_list(lines[i], list_indent) and not close.match(lines[i]):
             block.append((i + 1, lines[i][len(indent):] if lines[i].startswith(indent) else lines[i].strip()))
             i += 1
         complete = i < n or not truncated
-        i += 1
+        if i < n and not leaves_list(lines[i], list_indent):
+            i += 1
         if lang and lang not in ("", "bash", "sh", "shell", "console", "zsh", "shell-session", "text", "sh-session"):
             continue
         for ln, raw in join_continued(block, complete=complete):
@@ -237,6 +250,7 @@ def archive_result(path: str) -> Tuple[Optional[str], Optional[int]]:
         mode = os.lstat(path).st_mode
     except FileNotFoundError:
         return None, None
+    permissions = mode & 0o777 if stat.S_ISREG(mode) else None
     base = previous = path + ".previous"
     i = 0
     while True:
@@ -250,10 +264,13 @@ def archive_result(path: str) -> Tuple[Optional[str], Optional[int]]:
         break
     try:
         os.replace(path, previous)
+    except FileNotFoundError:
+        os.unlink(previous)
+        return None, permissions  # another check already moved the result away
     except OSError:
         os.unlink(previous)
         raise
-    return previous, (mode & 0o777 if stat.S_ISREG(mode) else None)
+    return previous, permissions
 
 
 def write_result(path: str, res: dict, permissions: Optional[int]) -> None:
@@ -296,7 +313,8 @@ def main():
     path = os.path.join(a.out, "result.json")
     try:
         os.makedirs(a.out, exist_ok=True)
-        previous, permissions = archive_result(path)
+        destination = os.path.realpath(path) if os.path.islink(path) else path
+        previous, permissions = archive_result(destination)
     except OSError as e:
         print(f"could not archive {path!r}: {' '.join(str(e).splitlines())}", file=sys.stderr)
         sys.exit(2)
@@ -305,7 +323,7 @@ def main():
         a.url = normalize_github_url(a.url)
     except ValueError as e:
         res = {"url": a.url_in, "status": "invalid_url", "error": str(e), "steps": []}
-        write_result(path, res, permissions)
+        write_result(destination, res, permissions)
         print(json.dumps({"url": res["url"], "status": res["status"], "error": res["error"], "result": path},
                          ensure_ascii=False))
         sys.exit(2)
@@ -455,10 +473,10 @@ def main():
         else:
             res["status"] = "passed"
     finally:
-        finish(res, a, name, path, permissions)
+        finish(res, a, name, path, destination, permissions)
 
 
-def finish(res, a, name, path, permissions):
+def finish(res, a, name, path, destination, permissions):
     if not a.keep:
         try:
             rc, _, _ = sh([DAYTONA, "delete", name], timeout=DELETE_TIMEOUT)
@@ -468,7 +486,7 @@ def finish(res, a, name, path, permissions):
     if "status" not in res:
         return
     res["finished"] = datetime.datetime.now().isoformat(timespec="seconds")
-    write_result(path, res, permissions)
+    write_result(destination, res, permissions)
     passed = sum(1 for s in res["steps"] if s["status"] == "pass")
     summary = {"url": res["url"], "status": res.get("status"), "extracted": res.get("extracted"),
                "passed": passed, "verified_steps": res.get("verified_steps"),

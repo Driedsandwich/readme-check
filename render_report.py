@@ -9,7 +9,8 @@ are shown as text, and the only href is the checked repo URL.
 """
 import argparse, datetime, html, json, os, re, sys
 
-FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")  # same as readme_check.extract_steps
+from markdown_fences import closing_fence, leaves_list, list_content_indent, opening_fence
+
 TAIL_AFTER_LAST_STEP = 40
 NO_STEP_LINES = 60
 
@@ -57,6 +58,7 @@ def render_readme(readme, step_by_line, fail_line, focus_line):
     out, para = [], []
     title_done = [False]
     in_comment = False
+    list_indents = []
 
     def flush():
         if para:
@@ -87,21 +89,24 @@ def render_readme(readme, step_by_line, fail_line, focus_line):
         if s.startswith("<!--") and "-->" not in s:
             flush(); in_comment = True; i += 1
             continue
-        m = FENCE.match(raw)
-        if m and (m[2][0] != "`" or "`" not in m[3]):
+        list_indent = list_content_indent(raw, list_indents)
+        m = opening_fence(raw)
+        if m:
             flush()
             indent, fence = m[1], m[2]
-            closing_fence = re.compile(rf"^\s*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$")
+            close = closing_fence(fence)
             i += 1
             rows = []
-            while i < n and not closing_fence.match(lines[i]):
+            while i < n and not leaves_list(lines[i], list_indent):
+                if close.match(lines[i]):
+                    i += 1
+                    break
                 if i >= limit and not any(l > i for l in step_lines):
                     break
                 ln = i + 1
                 body = lines[i][len(indent):] if lines[i].startswith(indent) else lines[i].strip()
                 rows.append(code_row(ln, body, step_by_line.get(ln), ln == fail_line, ln == focus_line))
                 i += 1
-            i += 1
             out.append('<div class="code">' + "".join(rows) + "</div>")
             continue
         if not s:
