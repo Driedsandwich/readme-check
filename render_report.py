@@ -9,7 +9,7 @@ are shown as text, and the only href is the checked repo URL.
 """
 import argparse, datetime, html, json, os, re, sys
 
-FENCE = re.compile(r"^(\s*)(```|~~~)\s*([\w+-]*)")  # same as readme_check.extract_steps
+FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")  # same as readme_check.extract_steps
 TAIL_AFTER_LAST_STEP = 40
 NO_STEP_LINES = 60
 
@@ -69,6 +69,15 @@ def render_readme(readme, step_by_line, fail_line, focus_line):
     i = 0
     while i < limit:
         raw = lines[i]
+        ln = i + 1
+        step = step_by_line.get(ln)
+        if step:
+            # Older results can record a step outside today's fence boundaries.
+            flush()
+            row = code_row(ln, raw, step, ln == fail_line, ln == focus_line)
+            out.append('<div class="code">' + row + "</div>")
+            i += 1
+            continue
         s = raw.strip()
         if in_comment:
             if "-->" in s:
@@ -79,12 +88,13 @@ def render_readme(readme, step_by_line, fail_line, focus_line):
             flush(); in_comment = True; i += 1
             continue
         m = FENCE.match(raw)
-        if m:
+        if m and (m[2][0] != "`" or "`" not in m[3]):
             flush()
-            indent, fence = m.group(1), m.group(2)
+            indent, fence = m[1], m[2]
+            closing_fence = re.compile(rf"^\s*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$")
             i += 1
             rows = []
-            while i < n and not re.match(r"^\s*" + re.escape(fence), lines[i]):
+            while i < n and not closing_fence.match(lines[i]):
                 if i >= limit and not any(l > i for l in step_lines):
                     break
                 ln = i + 1
@@ -238,11 +248,18 @@ def build(res):
             why = "The overall time limit was reached before the run finished. "
         if res.get("readme_truncated"):
             why += "Part of the README was not read because it exceeded the output limit. "
+        if res.get("readme_exit_code"):
+            why += f'The README read failed (exit {E(str(res["readme_exit_code"]))}). '
         if res.get("steps_over_limit"):
             why += f"{int(res['steps_over_limit'])} more install steps were over the step limit and not checked. "
         panel = (f'<div class="callout c-amber"><div class="ch">NOT FINISHED</div>'
                  f'<div class="reason">{why}{n_pass} of {n_total} extracted install steps passed; '
                  f'{n_skip} not run.</div></div>')
+    elif status == "no_steps" and res.get("readme_exit_code"):
+        pill = ("skip", "README could not be read")
+        panel = (f'<div class="callout c-skip"><div class="ch">README COULD NOT BE READ</div>'
+                 f'<div class="reason">The README read failed (exit {E(str(res["readme_exit_code"]))}). '
+                 'No install commands were run.</div></div>')
     elif n_total == 0:
         pill = ("skip", "No install steps found")
         panel = ('<div class="callout c-skip"><div class="ch">NO STEPS</div>'

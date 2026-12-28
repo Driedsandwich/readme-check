@@ -16,9 +16,9 @@ You follow a repository's install instructions and something breaks. Is it your 
 
 0. Accepts only `https://github.com/<owner>/<repo>` (an optional `.git` or trailing `/` is fine). Anything else — another host, another scheme, extra path parts, query strings — is refused before a sandbox is created, and the clone itself is limited to HTTPS. Whether the repo is public is decided by GitHub at clone time: a private repo simply fails to clone.
 1. Creates a **fresh Daytona sandbox** (`daytona create --auto-delete 0 --ttl 30` — it is destroyed when it stops, and after 30 minutes at most).
-2. Clones the repo and reads its README.
+2. Clones the repo and reads its README. If reading fails, no install commands are run and the result includes `readme_exit_code`. This yields `no_steps`, or `incomplete` if the output or overall time limit was reached.
 3. Extracts the **install/setup steps** from the README's code blocks (including indented fences inside lists; Mac-only `brew` lines and GPU-only variants are skipped; demos and servers are not run).
-4. Runs the steps **in order** inside the sandbox and stops at the **first failure**. A failed step whose output shows a sandbox network problem is labelled `BOX LIMIT` and counted as unknown, because the README may also be wrong. Steps that never finish are labelled `TIMEOUT`. A `passed` result requires at least one checked install command, passing steps, and a README within the output limit. If the README exceeds the output limit, the result is `incomplete` with `readme_truncated` unless a step failed. Install steps beyond `--max-steps` (12) are not run and make the result `incomplete` with `steps_over_limit`. A run with only `cd` steps, with a `cd` into a folder that does not exist in the sandbox, or with steps left `TIMEOUT` or `BOX LIMIT` can end as `not_verified` (see [CHANGELOG.md](CHANGELOG.md)).
+4. Runs the steps **in order** inside the sandbox and stops at the **first failure**. A failed step whose output shows a sandbox network problem is labelled `BOX LIMIT` and counted as unknown, because the README may also be wrong. Steps that never finish are labelled `TIMEOUT`. A `passed` result requires at least one checked install command, passing steps, and a README within the output limit. If the README exceeds the output limit, only complete lines and complete backslash continuations are checked. The result is `incomplete` with `readme_truncated` unless a step failed. Install steps beyond `--max-steps` (12) are not run and make the result `incomplete` with `steps_over_limit`. A run with only `cd` steps, with a `cd` into a folder that does not exist in the sandbox, or with steps left `TIMEOUT` or `BOX LIMIT` can end as `not_verified` (see [CHANGELOG.md](CHANGELOG.md)).
 5. Writes `result.json` and deletes the sandbox. Your laptop never runs a single install command.
 6. `explain.py` asks an LLM served on **Nosana** (Ollama `qwen2.5:3b` on an RTX 3060-class GPU, OpenAI-compatible API) for a one-line human reason. If Nosana is unreachable it falls back to the raw error line.
 7. `render_report.py` draws the README itself with ✓ / ✗ / SKIP next to every step and a callout on the line that broke.
@@ -61,7 +61,7 @@ python3 render_report.py out/baselines/result.json
 
 ## Limits (honest list)
 
-- Only fenced shell blocks are read; interactive prompts, GUI steps and steps that need API keys are not handled.
+- Only fenced shell blocks are read. A closing fence uses the same marker as the opening fence, is at least as long and has no trailing text. Interactive prompts, GUI steps and steps that need API keys are not handled.
 - The first failing step is reported; we do not yet try to auto-repair the README.
 - The extraction is rule-based (no LLM), which keeps runs repeatable.
 - A whole check stops after 25 minutes by default (`--deadline` or `README_CHECK_DEADLINE`, in seconds; cleanup can add a few minutes), and at most 1 MB of output per stream is kept on the host (`README_CHECK_MAX_OUTPUT`); the run still ends by deleting its sandbox. Only if the MCP server has to stop a stuck check from outside is the sandbox left to stop by itself.
