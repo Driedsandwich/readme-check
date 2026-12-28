@@ -36,6 +36,7 @@ CMD_START = re.compile(r"^(sudo\s+)?(pip3?|python3?|py|git|npm|npx|pnpm|yarn|uv|
                        r"poetry|pipenv|cargo|go|node|bash|sh|export|mkdir|cp|mv|wget|curl|pytest|tox|"
                        r"docker|julia|R|gem|bundle|mvn|gradle)\b")
 SKIP_LINE = re.compile(r"^(brew\s|open\s|code\s|start\s|choco\s|winget\s|xcode-select)")
+FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})(\s*([\w+-]*).*)$")
 GPU_HINT = re.compile(r"(cuda|gpu|nvidia|cudnn)", re.I)
 
 
@@ -174,7 +175,7 @@ def folder_after(cwd, cmd):
     return cwd
 
 
-def join_continued(block):
+def join_continued(block, *, complete=True):
     """Join lines ending in a backslash with the next one; the joined line keeps the first line number."""
     out, pending = [], None
     for ln, raw in block:
@@ -185,29 +186,35 @@ def join_continued(block):
         else:
             out.append((ln, raw))
             pending = None
-    return out + ([pending] if pending else [])
+    return out + ([pending] if pending and complete else [])
 
 
-def extract_steps(readme):
+def extract_steps(readme, *, truncated=False):
     """Pull shell commands out of fenced code blocks (indented fences too). Skip Mac-only and GPU variants."""
+    if truncated:
+        # The last physical line may be cut in the middle of an argument.
+        last_break = max(readme.rfind("\n"), readme.rfind("\r"))
+        readme = readme[:last_break + 1]
     steps, lines = [], readme.splitlines()
     i, n = 0, len(lines)
     while i < n:
-        m = re.match(r"^(\s*)(```|~~~)\s*([\w+-]*)", lines[i])
-        if not m:
+        m = FENCE.match(lines[i])
+        if not m or (m[2][0] == "`" and "`" in m[3]):
             i += 1
             continue
-        indent, fence, lang = m.group(1), m.group(2), (m.group(3) or "").lower()
+        indent, fence, lang = m[1], m[2], m[4].lower()
+        closing_fence = re.compile(rf"^\s*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$")
         start = i
         i += 1
         block = []
-        while i < n and not re.match(r"^\s*" + re.escape(fence), lines[i]):
+        while i < n and not closing_fence.match(lines[i]):
             block.append((i + 1, lines[i][len(indent):] if lines[i].startswith(indent) else lines[i].strip()))
             i += 1
+        complete = i < n or not truncated
         i += 1
         if lang and lang not in ("", "bash", "sh", "shell", "console", "zsh", "shell-session", "text", "sh-session"):
             continue
-        for ln, raw in join_continued(block):
+        for ln, raw in join_continued(block, complete=complete):
             line = raw.strip()
             if line.startswith("$ "):
                 line = line[2:]
@@ -303,12 +310,16 @@ def main():
                                            timeout=cap(60), head=True, info=info)
         if info.get("stdout_truncated"):
             res["readme_truncated"] = True
+        if readme_rc != 0:
+            res["readme_exit_code"] = readme_rc
+            res["extracted"] = res["verified_steps"] = 0
         if out_of_time():
             return
         res["readme"] = readme
         if readme_rc != 0:
-            res["readme_exit_code"] = readme_rc
-        found = extract_steps(readme)
+            res["status"] = "incomplete" if res.get("readme_truncated") else "no_steps"
+            return
+        found = extract_steps(readme, truncated=res.get("readme_truncated", False))
         steps = found[: a.max_steps]
         if len(found) > len(steps):
             res["steps_over_limit"] = len(found) - len(steps)
@@ -405,6 +416,8 @@ def finish(res, a, name):
                "passed": passed, "verified_steps": res.get("verified_steps"),
                "first_failure": res.get("first_failure"), "box_python": res.get("box_python"),
                "last_commit": res.get("last_commit"), "result": path}
+    if "readme_exit_code" in res:
+        summary["readme_exit_code"] = res["readme_exit_code"]
     if res.get("readme_truncated"):
         summary["readme_truncated"] = True
     if res.get("steps_over_limit"):
