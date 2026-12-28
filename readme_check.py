@@ -6,8 +6,9 @@ Usage:
 
 Uses the Daytona CLI (`daytona login` once). No API key is handled by this tool.
 """
-import argparse, datetime, json, os, re, shlex, shutil, subprocess, sys, threading, time
+import argparse, datetime, json, os, re, shlex, shutil, stat, subprocess, sys, tempfile, threading, time
 from codecs import getincrementaldecoder
+from typing import NoReturn, Optional, Tuple
 
 # DAYTONA_BIN wins; otherwise the 0.x CLI line, which Homebrew installs as `daytona-v0` next to the 2.x `daytona`.
 DAYTONA = os.environ.get("DAYTONA_BIN") or ("daytona-v0" if shutil.which("daytona-v0") else "daytona")
@@ -230,6 +231,58 @@ def extract_steps(readme, *, truncated=False):
     return steps
 
 
+def archive_result(path: str) -> Tuple[Optional[str], Optional[int]]:
+    """Move the previous result aside, reserving its new name without overwriting anything."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return None, None
+    base = previous = path + ".previous"
+    i = 0
+    while True:
+        try:
+            with open(previous, "xb"):
+                pass
+        except FileExistsError:
+            i += 1
+            previous = f"{base}.{i}"
+            continue
+        break
+    try:
+        os.replace(path, previous)
+    except OSError:
+        os.unlink(previous)
+        raise
+    return previous, (mode & 0o777 if stat.S_ISREG(mode) else None)
+
+
+def write_result(path: str, res: dict, permissions: Optional[int]) -> None:
+    """Publish only a complete result, without clobbering a file that appeared during the check."""
+    with tempfile.TemporaryDirectory(prefix=".readme-check-", dir=os.path.dirname(path)) as temp:
+        pending = os.path.join(temp, "result.json")
+        with open(pending, "w", encoding="utf-8") as f:
+            json.dump(res, f, ensure_ascii=False, indent=2)
+        if permissions is not None:
+            os.chmod(pending, permissions)
+        if os.name == "nt":
+            os.rename(pending, path)  # on Windows this fails if the destination exists
+        else:
+            try:
+                os.link(pending, path)
+            except FileExistsError:
+                raise
+            except OSError:  # no hard links here (exFAT, some network and shared folders)
+                if os.path.lexists(path):
+                    raise
+                os.rename(pending, path)
+
+
+def no_result(message: str, previous: Optional[str]) -> NoReturn:
+    location = f"previous result: {previous!r}" if previous is not None else "no previous result"
+    print(f"{' '.join(message.splitlines())}. There is no current result. {location}", file=sys.stderr)
+    sys.exit(2)
+
+
 def main():
     start = time.time()
     ap = argparse.ArgumentParser()
@@ -240,15 +293,19 @@ def main():
     ap.add_argument("--deadline", type=int, default=int(os.environ.get("README_CHECK_DEADLINE", "1500")),
                     help="overall time limit in seconds, counted from the start of main()")
     a = ap.parse_args()
-    os.makedirs(a.out, exist_ok=True)
+    path = os.path.join(a.out, "result.json")
+    try:
+        os.makedirs(a.out, exist_ok=True)
+        previous, permissions = archive_result(path)
+    except OSError as e:
+        print(f"could not archive {path!r}: {' '.join(str(e).splitlines())}", file=sys.stderr)
+        sys.exit(2)
     try:
         a.url_in = a.url
         a.url = normalize_github_url(a.url)
     except ValueError as e:
         res = {"url": a.url_in, "status": "invalid_url", "error": str(e), "steps": []}
-        path = os.path.join(a.out, "result.json")
-        with open(path, "w") as f:
-            json.dump(res, f, ensure_ascii=False, indent=2)
+        write_result(path, res, permissions)
         print(json.dumps({"url": res["url"], "status": res["status"], "error": res["error"], "result": path},
                          ensure_ascii=False))
         sys.exit(2)
@@ -279,11 +336,12 @@ def main():
             sh([DAYTONA, "delete", name], timeout=DELETE_TIMEOUT)  # the sandbox may exist even though create timed out
         except Exception:
             pass
-        print("create timed out", file=sys.stderr)
-        sys.exit(2)
+        no_result("create timed out", previous)
+    except OSError as e:
+        no_result(f"create failed: {e}", previous)
     if rc != 0:
-        print("create failed:", err[-500:], file=sys.stderr)
-        sys.exit(2)
+        detail = (err or out).strip()[-500:]
+        no_result(f"create failed (exit {rc}): {detail}" if detail else f"create failed (exit {rc})", previous)
     res["create_seconds"] = round(time.time() - t0, 1)
     try:
         rc, out, err, secs = box_exec(name, f"git -c protocol.allow=never -c protocol.https.allow=always clone --depth 1 -- {shlex.quote(a.url)} {REPO_DIR}",
@@ -397,20 +455,20 @@ def main():
         else:
             res["status"] = "passed"
     finally:
-        finish(res, a, name)
+        finish(res, a, name, path, permissions)
 
 
-def finish(res, a, name):
+def finish(res, a, name, path, permissions):
     if not a.keep:
         try:
             rc, _, _ = sh([DAYTONA, "delete", name], timeout=DELETE_TIMEOUT)
             res["sandbox_deleted"] = rc == 0
         except subprocess.TimeoutExpired:
             res["sandbox_deleted"] = False
+    if "status" not in res:
+        return
     res["finished"] = datetime.datetime.now().isoformat(timespec="seconds")
-    path = os.path.join(a.out, "result.json")
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(res, f, ensure_ascii=False, indent=2)
+    write_result(path, res, permissions)
     passed = sum(1 for s in res["steps"] if s["status"] == "pass")
     summary = {"url": res["url"], "status": res.get("status"), "extracted": res.get("extracted"),
                "passed": passed, "verified_steps": res.get("verified_steps"),
