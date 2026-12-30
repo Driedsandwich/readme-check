@@ -10,7 +10,7 @@ import argparse, datetime, json, os, re, shlex, shutil, stat, subprocess, sys, t
 from codecs import getincrementaldecoder
 from typing import NoReturn, Optional, Tuple
 
-from markdown_fences import closing_fence, leaves_list, list_content_indent, opening_fence
+from markdown_fences import closing_fence, leaves_list, list_content_indent, opening_fence, starts_comment, starts_list_comment
 
 # DAYTONA_BIN wins; otherwise the 0.x CLI line, which Homebrew installs as `daytona-v0` next to the 2.x `daytona`.
 DAYTONA = os.environ.get("DAYTONA_BIN") or ("daytona-v0" if shutil.which("daytona-v0") else "daytona")
@@ -26,7 +26,9 @@ MAX_TAIL_LINE = 2000  # last characters kept of each of those lines
 FORM = "https://github.com/<owner>/<repo>"
 _OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 _REPO = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9._-]{0,99}")
-INSTALL = re.compile(r"(\binstall\b|^git\s+clone|^(sudo\s+)?(uv|conda|poetry|pipenv)\s+(sync|create|env|venv|install)|^python3?\s+-m\s+venv|^cd\s|^make(\s|$)|^python3?\s+setup\.py)")
+INSTALL = re.compile(r"(\binstall\b|^git\s+clone|^(sudo\s+)?(uv|conda|poetry|pipenv)\s+(sync|create|env|venv|install)|^python3?\s+-m\s+venv|^cd\s|^make(\s|$)|^python3?\s+setup\.py|"
+                     r"\bnpm\s+(ci|clean-install|i)(?![\w:-])|\bpnpm\s+i(?![\w:-])|(^|&&\s*|;\s*)(sudo\s+)?yarn(\s+--[\w-]+(=\S+)?)*\s*($|&&|;))")
+MAKE_UNINSTALL = re.compile(r"make[ \t]+uninstall(?:[ \t]+[A-Za-z_]\w*=[\w./~:@%+,-]+)*")
 TIMEOUT_MARK = re.compile(r"(PROCESS_EXECUTION_TIMEOUT|command execution timeout|timed out after)")
 
 NET_LIMIT = re.compile(r"(Temporary failure in name resolution|Could not resolve host|Name or service not known|"
@@ -42,7 +44,7 @@ SKIP_LINE = re.compile(r"^(brew\s|open\s|code\s|start\s|choco\s|winget\s|xcode-s
 GPU_HINT = re.compile(r"(cuda|gpu|nvidia|cudnn)", re.I)
 # Match comments after simple shell words, including quoted or escaped arguments.
 SIMPLE_WORD = r"""(?:[^ \t\\'"`$|&;<>()]|\\.|'[^']*'|"(?:[^"\\`$]|\\.)*")+"""
-SIMPLE_SHELL_COMMENT = re.compile(rf"^[ \t]*(?:\$ )?(?:{SIMPLE_WORD}[ \t]+)*#")
+SIMPLE_SHELL_COMMENT = re.compile(rf"^[ \t]*(?:\$ )?(?:{SIMPLE_WORD}[ \t]+)*?#")
 
 
 def normalize_github_url(url):
@@ -165,6 +167,7 @@ def box_exec(name, cmd, timeout=STEP_TIMEOUT, cwd=None, head=False, info=None):
 HOME_DIR = "/home/daytona"
 NO_FOLDER = "folder not found in the sandbox; a README line this tool does not run may create it"
 CD_PART = re.compile(r"""cd\s+("[^"$`]+"|'[^']+'|[^\s"'$`();&|<>]+)""")
+CD_CHAIN = re.compile(rf"{CD_PART.pattern}(?:\s*(?:&&|;)\s*{CD_PART.pattern})+")
 CD_FAILED = re.compile(r"\bcd: .*(No such file or directory|Not a directory)")
 
 
@@ -180,23 +183,22 @@ def folder_after(cwd, cmd):
     return cwd
 
 
-def join_continued(block, *, complete=True):
+def join_continued(block, *, complete=True, prompted=False):
     """Join lines ending in a backslash with the next one; the joined line keeps the first line number."""
     out, pending = [], None
     for ln, raw in block:
         if pending:
             ln, raw = pending[0], pending[1].rstrip()[:-1].rstrip() + " " + raw.strip()
-        if raw.rstrip().endswith("\\"):
+        elif prompted and not raw.lstrip().startswith("$ "):
+            continue
+        if raw.rstrip().endswith("\\") and not SIMPLE_SHELL_COMMENT.match(raw):
             pending = (ln, raw)
         else:
             out.append((ln, raw))
             pending = None
-    if pending:
+    if pending and complete:
         ln, raw = pending
-        if complete:
-            out.append((ln, raw.rstrip()[:-1].rstrip()))
-        elif SIMPLE_SHELL_COMMENT.match(raw):
-            out.append(pending)  # a backslash in a comment does not continue the command
+        out.append((ln, raw.rstrip()[:-1].rstrip()))
     return out
 
 
@@ -211,7 +213,12 @@ def extract_steps(readme, *, truncated=False):
     i, n = 0, len(lines)
     while i < n:
         list_indent = list_content_indent(lines[i], list_indents)
-        m = opening_fence(lines[i])
+        if starts_comment(lines[i], list_indent) or starts_list_comment(lines[i], list_indent):
+            i += 1
+            while i < n and not leaves_list(lines[i], list_indent) and "-->" not in lines[i - 1]:
+                i += 1
+            continue
+        m = opening_fence(lines[i], list_indent)
         if not m:
             i += 1
             continue
@@ -228,7 +235,9 @@ def extract_steps(readme, *, truncated=False):
             i += 1
         if lang and lang not in ("", "bash", "sh", "shell", "console", "zsh", "shell-session", "text", "sh-session"):
             continue
-        for ln, raw in join_continued(block, complete=complete):
+        prompted = lang in ("console", "shell-session", "sh-session") and any(
+            raw.lstrip().startswith("$ ") for _, raw in block)
+        for ln, raw in join_continued(block, complete=complete, prompted=prompted):
             line = raw.strip()
             if line.startswith("$ "):
                 line = line[2:]
@@ -238,7 +247,9 @@ def extract_steps(readme, *, truncated=False):
                 continue
             if GPU_HINT.search(line):
                 continue  # prefer CPU variants
-            if not INSTALL.search(line):
+            comment = SIMPLE_SHELL_COMMENT.match(line)
+            code = line[:comment.end() - 1].rstrip() if comment else line
+            if MAKE_UNINSTALL.fullmatch(code) or not INSTALL.search(code):
                 continue  # install/setup steps only (skip demos, servers, usage examples)
             steps.append({"line": ln, "cmd": line, "block_start": start + 1})
     return steps
@@ -430,7 +441,8 @@ def main():
                 res["steps"].append({**s, "status": "skip", "note": "not run (overall time limit)"})
                 continue
             step_timeout = min(STEP_TIMEOUT, int(remaining))
-            only_cd = CD_PART.fullmatch(re.sub(r"\s+#.*$", "", cmd)) is not None
+            cd_code = re.sub(r"\s+#.*$", "", cmd)
+            only_cd = CD_PART.fullmatch(cd_code) is not None or CD_CHAIN.fullmatch(cd_code) is not None
             info = {}
             rc, out, err, secs = box_exec(name, cmd, timeout=step_timeout, cwd=cwd, info=info)
             tail = [l[-MAX_TAIL_LINE:] for l in (out + "\n" + err).strip().splitlines()[-TAIL_LINES:]]

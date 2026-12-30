@@ -57,6 +57,10 @@ class Base(unittest.TestCase):
 
 
 class WorkingFolder(Base):
+    def test_chained_directory_changes_do_not_verify_an_install(self):
+        r = self.run_check(["cd src ; cd .. && cd src"])
+        self.assertEqual((r["status"], r["verified_steps"]), ("not_verified", 0))
+
     def test_command_after_cd_on_one_line_is_run(self):
         r = self.run_check(["cd src && make install"])
         self.assertEqual(self.ran, ["REPO/src"])
@@ -83,6 +87,20 @@ class WorkingFolder(Base):
 
 
 class Extraction(Base):
+    def test_backslash_in_comment_does_not_swallow_the_next_step(self):
+        r = self.run_check(["pip install 'ok#tag' # path: C:\\work\\", "make install"])
+        self.assertEqual(self.ran, ["pip install ok#tag", "REPO"])
+        self.assertEqual((r["status"], r.get("first_failure", {}).get("line")), ("failed", 5))
+
+    def test_install_in_a_comment_does_not_select_a_command(self):
+        r = self.run_check(["pip list # install is above # example", "pip install ok"])
+        self.assertEqual((r["status"], self.ran), ("passed", ["pip install ok"]))
+
+    def test_standalone_make_uninstall_is_not_an_install_step(self):
+        steps = readme_check.extract_steps("~~~sh\nmake all\nmake uninstall DESTDIR=./staging # cleanup\n"
+                                          "make uninstall && make install\nmake install PREFIX=/opt/example\n~~~\n")
+        self.assertEqual([s["line"] for s in steps], [2, 4, 5])
+
     def test_continued_line_is_one_step(self):
         steps = readme_check.extract_steps("```bash\npip install \\\n    requests \\\n    flask\npip install b\n```\n")
         self.assertEqual([(s["line"], s["cmd"]) for s in steps], [(2, "pip install requests flask"), (5, "pip install b")])
@@ -104,6 +122,21 @@ class Extraction(Base):
             r = self.run_check([line, "pip install a"])
             self.assertEqual(r["start_dir"], "/home/daytona/work", line)
         self.assertNotEqual(self.run_check(["git clone --depth 1 https://github.com/a/other"])["start_dir"], "/home/daytona/work")
+
+
+class ShortInstallCommands(unittest.TestCase):
+    def commands(self, text):
+        import readme_check
+        return [s["cmd"] for s in readme_check.extract_steps("```bash\n" + text + "\n```\n")]
+
+    def test_lockfile_and_short_installs_are_checked(self):
+        for line in ("npm ci", "npm ci --omit=dev", "npm clean-install", "npm i", "npm i -D vite", "pnpm i",
+                     "yarn", "yarn --frozen-lockfile", "npm --version && yarn", "npm install"):
+            self.assertEqual(self.commands(line), [line])
+
+    def test_other_package_commands_stay_out(self):
+        for line in ("npm run ci", "npm init", "npm run i18n", "npm test", "npx ci", "yarn dev", "yarn build --watch", "pnpm init"):
+            self.assertEqual(self.commands(line), [], line)
 
 
 class Explain(unittest.TestCase):

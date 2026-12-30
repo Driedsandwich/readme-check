@@ -49,6 +49,29 @@ class MarkdownFence(unittest.TestCase):
         result = self.check_readme("```bash{1}\npip install ok\n```\n")
         self.assertEqual([(step["line"], step["cmd"]) for step in result["steps"]], [(2, "pip install ok")])
 
+    def test_spaced_horizontal_rule_does_not_hide_the_next_failure(self):
+        result = self.check_readme("~~~sh\npip install ok\n~~~\n- - -\n   ~~~sh\npip install bad\n   ~~~\n")
+        self.assertEqual((result["status"], result.get("first_failure", {}).get("line")), ("failed", 6))
+        self.assertIn('id="focus" data-line="6"', render_report.build(result))
+
+    def test_fences_inside_html_comments_are_ignored(self):
+        for marker, indent in (("", ""), ("1. ", "   ")):
+            with self.subTest(marker=marker):
+                result = self.check_readme(f"{marker}<!-- old setup\n{indent}~~~sh\n{indent}pip install bad\n"
+                                           f"{indent}~~~\n{indent}-->\n\n~~~sh\npip install ok\n~~~\n")
+                self.assertEqual((result["status"], [s["line"] for s in result["steps"]]), ("passed", [8]))
+                self.assertNotIn("pip install bad", render_report.build(result))
+
+    def test_indented_example_does_not_open_a_shell_fence(self):
+        result = self.check_readme("    ~~~bash\n    pip install bad\n    ~~~\n\n   ```sh\npip install ok\n   ```\n")
+        self.assertEqual((result["status"], [s["line"] for s in result["steps"]]), ("passed", [6]))
+        self.assertIn('id="focus" data-line="6"', render_report.build(result))
+
+    def test_prompted_terminal_output_is_not_executed(self):
+        result = self.check_readme("```sh-session\n$ help setup\nmake web \\\n$ pip install bad\n```\n")
+        self.assertEqual((result["status"], [s["line"] for s in result["steps"]]), ("failed", [4]))
+        self.assertIn('id="focus" data-line="4"', render_report.build(result))
+
     def test_saved_step_outside_new_fence_boundaries_keeps_its_badge(self):
         result = {
             "status": "passed",
