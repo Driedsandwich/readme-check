@@ -118,6 +118,22 @@ class Docs(unittest.TestCase):
     def test_docs_changelog_names_daytona_v0(self):
         self.assertIn("daytona-v0", read("CHANGELOG.md"))
 
+    def test_docs_explain_command_can_be_copied_without_an_endpoint(self):
+        example = next(line for line in read("README.md").splitlines()
+                       if "python3 explain.py out/baselines/result.json" in line)
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(os.path.join(ROOT, "explain.py"), tmp)
+            result = os.path.join(tmp, "out", "baselines", "result.json")
+            os.makedirs(os.path.dirname(result))
+            with open(result, "w", encoding="utf-8") as f:
+                json.dump({"first_failure": {"line": 3, "cmd": "make", "exit_code": 1,
+                                            "error_line": "missing toolchain"}, "steps": []}, f)
+            p = subprocess.run(["bash", "-c", example], cwd=tmp, env=dict(os.environ, NOSANA_URL=""),
+                               capture_output=True, text=True, timeout=20)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            with open(result, encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["reason"], "missing toolchain")
+
 
 if __name__ == "__main__":
     unittest.main()

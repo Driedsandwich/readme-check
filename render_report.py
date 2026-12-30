@@ -9,7 +9,7 @@ are shown as text, and the only href is the checked repo URL.
 """
 import argparse, datetime, html, json, os, re, sys
 
-from markdown_fences import closing_fence, leaves_list, list_content_indent, opening_fence
+from markdown_fences import closing_fence, leaves_list, list_content_indent, opening_fence, starts_list_comment
 
 TAIL_AFTER_LAST_STEP = 40
 NO_STEP_LINES = 60
@@ -58,6 +58,7 @@ def render_readme(readme, step_by_line, fail_line, focus_line):
     out, para = [], []
     title_done = [False]
     in_comment = False
+    comment_indent = 0
     list_indents = []
 
     def flush():
@@ -81,16 +82,22 @@ def render_readme(readme, step_by_line, fail_line, focus_line):
             i += 1
             continue
         s = raw.strip()
-        if in_comment:
+        if in_comment and not leaves_list(raw, comment_indent):
             if "-->" in s:
                 in_comment = False
             i += 1
             continue
+        in_comment = False
         if s.startswith("<!--") and "-->" not in s:
+            comment_indent = 0
             flush(); in_comment = True; i += 1
             continue
         list_indent = list_content_indent(raw, list_indents)
-        m = opening_fence(raw)
+        if starts_list_comment(raw, list_indent):
+            comment_indent = list_indent
+            flush(); in_comment = True; i += 1
+            continue
+        m = opening_fence(raw, list_indent)
         if m:
             flush()
             indent, fence = m[1], m[2]

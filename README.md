@@ -55,7 +55,7 @@ The tool drives the Daytona CLI 0.x commands (`create` / `exec` / `delete`). Hom
 brew install daytonaio/cli/daytona-v0 && daytona-v0 login
 python3 -m pip install "mcp<2"           # only for the MCP server; run mcp.json from the repo root
 python3 readme_check.py https://github.com/openai/baselines --out out/baselines
-NOSANA_URL=https://<your-nosana-endpoint> python3 explain.py out/baselines/result.json
+python3 explain.py out/baselines/result.json  # optionally set NOSANA_URL to your deployment endpoint
 python3 render_report.py out/baselines/result.json
 ```
 
