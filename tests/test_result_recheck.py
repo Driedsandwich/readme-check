@@ -50,6 +50,33 @@ sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
+NO_LINKS_LATE_FILE = """
+import builtins, errno, os, runpy, sys
+
+real_open, real_rename = open, os.rename
+
+def no_link(*args, **kwargs):
+    raise OSError(errno.ENOTSUP, "Operation not supported")
+
+def late_file(target):
+    if os.path.basename(str(target)) == 'result.json' and not os.path.lexists(target):
+        with real_open(target, 'w') as f:
+            f.write('another check')
+
+def rename(source, target):
+    late_file(target)
+    real_rename(source, target)
+
+def late_open(file, mode='r', *args, **kwargs):
+    if 'x' in mode:
+        late_file(file)
+    return real_open(file, mode, *args, **kwargs)
+
+os.link, os.rename, builtins.open = no_link, rename, late_open
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
 CONCURRENT_RECHECK = """
 import os, runpy, subprocess, sys
 
@@ -126,6 +153,12 @@ class ResultRecheck(unittest.TestCase):
         proc = self.check(FAKE_CREATE_FAIL="1", FAKE_CHECK_CURRENT=str(self.current))
         self.assert_no_result(proc, "create refused", self.previous)
         self.assertEqual(self.previous.read_bytes(), saved)
+
+    @unittest.skipIf(os.name == "nt", "os.rename never replaces a file on Windows")
+    def test_a_file_that_appears_while_publishing_without_links_is_kept(self):
+        proc = self.check(wrapper=NO_LINKS_LATE_FILE)
+        self.assertNotEqual(proc.returncode, 0, proc)
+        self.assertEqual(self.current.read_text(), "another check")
 
     def test_create_failure_in_fresh_directory(self):
         proc = self.check(FAKE_CREATE_FAIL="1")
