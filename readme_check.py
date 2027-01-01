@@ -300,9 +300,19 @@ def write_result(path: str, res: dict, permissions: Optional[int]) -> None:
             except FileExistsError:
                 raise
             except OSError:  # no hard links here (exFAT, some network and shared folders)
-                if os.path.lexists(path):
-                    raise
-                os.rename(pending, path)
+                with open(pending, "rb") as f:
+                    data = f.read()
+                # "x" claims the name atomically, so a file that appears meanwhile is never replaced.
+                mode = 0o666 if permissions is None else permissions
+                with open(path, "xb", opener=lambda name, flags: os.open(name, flags, mode)) as f:
+                    try:
+                        f.write(data)
+                        f.flush()
+                    except BaseException:
+                        os.unlink(path)  # never leave a partial result behind
+                        raise
+                if permissions is not None:
+                    os.chmod(path, permissions)
 
 
 def no_result(message: str, previous: Optional[str]) -> NoReturn:
